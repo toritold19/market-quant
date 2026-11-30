@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Attribution } from "@/components/attribution";
-import {
-  canApplyBar,
-  toChartBar,
-  type ChartBar,
-} from "@/features/chart/bars";
+import { toChartBar } from "@/features/chart/bars";
 import { CandleChart, type CandleChartHandle } from "@/features/chart/candle-chart";
 import { ConnectionStatus } from "@/features/market/connection-status";
 import {
@@ -16,15 +12,11 @@ import {
   chooseInitialInstrument,
 } from "@/features/market/format";
 import { InstrumentSelect } from "@/features/market/instrument-select";
+import { createMarketSession } from "@/features/market/market-session";
+import { priceSourceLabel, selectDisplayedPrice } from "@/features/market/price";
 import { fetchCandles, fetchExchanges, fetchInstruments } from "@/services/market";
 import { openMarketSocket, type MarketSocket } from "@/services/market-socket";
 import type { Candle, ExchangeInfo, FeedStatus, Instrument } from "@/types/market";
-
-type Selection = {
-  exchange: string;
-  marketId: number;
-  resolution: string;
-};
 
 export function MarketDashboard() {
   const [exchanges, setExchanges] = useState<ExchangeInfo[]>([]);
@@ -43,33 +35,24 @@ export function MarketDashboard() {
 
   const chartRef = useRef<CandleChartHandle>(null);
   const socketRef = useRef<MarketSocket | null>(null);
-  const selectionRef = useRef<Selection | null>(null);
+  const sessionRef = useRef(createMarketSession());
   const instrumentIdRef = useRef<number | null>(instrumentId);
   const resolutionRef = useRef(resolution);
-  const pendingLive = useRef<ChartBar | null>(null);
   const reloadRef = useRef<() => void>(() => {});
-  const requestRef = useRef(0);
 
   const exchange = exchanges.find((item) => item.id === exchangeId) ?? null;
-  const instrument = instruments.find((item) => item.market_id === instrumentId) ?? null;
+  const instrument =
+    instruments.find((item) => item.exchange === exchangeId && item.market_id === instrumentId) ??
+    null;
   const resolutions = exchange?.resolutions ?? [];
 
   useEffect(() => {
+    const session = sessionRef.current;
     const socket = openMarketSocket({
       onStatus: setFeed,
       onCandle: (candle) => {
-        const current = selectionRef.current;
-        if (!current) return;
-        if (
-          candle.exchange !== current.exchange ||
-          candle.market_id !== current.marketId ||
-          candle.resolution !== current.resolution
-        ) {
-          return;
-        }
-        const bar = toChartBar(candle);
+        const bar = session.acceptCandle(candle);
         if (!bar) return;
-        pendingLive.current = bar;
         chartRef.current?.upsert(bar);
         setLastCandle(candle);
       },
@@ -78,6 +61,7 @@ export function MarketDashboard() {
     });
     socketRef.current = socket;
     return () => {
+      session.dispose();
       socket.close();
       socketRef.current = null;
     };
@@ -97,16 +81,16 @@ export function MarketDashboard() {
     Promise.all([fetchExchanges(), fetchInstruments(exchangeId)])
       .then(([nextExchanges, nextInstruments]) => {
         if (cancelled) return;
+        const owned = nextInstruments.filter((item) => item.exchange === exchangeId);
         setExchanges(nextExchanges);
-        setInstruments(nextInstruments);
+        setInstruments(owned);
         const currentInstrumentId = instrumentIdRef.current;
         const nextInstrumentId =
           currentInstrumentId !== null &&
-          nextInstruments.some((item) => item.market_id === currentInstrumentId)
+          owned.some((item) => item.market_id === currentInstrumentId)
             ? currentInstrumentId
-            : chooseInitialInstrument(nextInstruments)?.market_id ?? null;
+            : chooseInitialInstrument(owned)?.market_id ?? null;
         if (nextInstrumentId !== currentInstrumentId) {
-          pendingLive.current = null;
           chartRef.current?.clear();
           setLastCandle(null);
           setCandlePhase(nextInstrumentId === null ? "idle" : "loading");
@@ -120,7 +104,6 @@ export function MarketDashboard() {
             ? "1m"
             : available[0] ?? currentResolution;
         if (nextResolution !== currentResolution) {
-          pendingLive.current = null;
           chartRef.current?.clear();
           setLastCandle(null);
           setCandlePhase("loading");
@@ -139,39 +122,43 @@ export function MarketDashboard() {
   }, [exchangeId, catalogAttempt]);
 
   useEffect(() => {
-    if (instrumentId === null) return;
+    if (instrumentId === null) {
+      sessionRef.current.clear();
+      return;
+    }
     const marketId = instrumentId;
     const priceDecimals = instrument?.price_decimals ?? 2;
-    const previous = selectionRef.current;
-    const switched =
-      previous === null ||
-      previous.exchange !== exchangeId ||
-      previous.marketId !== marketId ||
-      previous.resolution !== resolution;
-    selectionRef.current = { exchange: exchangeId, marketId, resolution };
+    const session = sessionRef.current;
+    const { requestId, switched } = session.select({
+      exchange: exchangeId,
+      marketId,
+      resolution,
+    });
     if (switched) {
-      pendingLive.current = null;
       chartRef.current?.clear();
     }
-    const request = ++requestRef.current;
+    let active = true;
     socketRef.current?.subscribe(exchangeId, marketId, resolution);
     fetchCandles(exchangeId, marketId, resolution)
       .then((candles) => {
-        if (request !== requestRef.current) return;
+        if (!active || !session.isCurrent(requestId)) return;
         const bars = candles.flatMap((candle) => {
           const bar = toChartBar(candle);
           return bar ? [bar] : [];
         });
         chartRef.current?.setCandles(bars, priceDecimals);
-        const pending = pendingLive.current;
-        const lastTime = bars.at(-1)?.time ?? null;
-        if (pending && canApplyBar(lastTime, pending.time) && pending.time !== lastTime) {
-          chartRef.current?.upsert(pending);
-        }
+        const pending = session.pendingBar(bars.at(-1)?.time ?? null);
+        if (pending) chartRef.current?.upsert(pending);
         const latest = candles.at(-1) ?? null;
         setLastCandle((current) => {
+          if (!session.isCurrent(requestId)) return current;
           if (!latest) return current;
-          if (!current || current.market_id !== marketId || current.resolution !== resolution) {
+          if (
+            !current ||
+            current.exchange !== exchangeId ||
+            current.market_id !== marketId ||
+            current.resolution !== resolution
+          ) {
             return latest;
           }
           return current.open_time_ms >= latest.open_time_ms ? current : latest;
@@ -180,13 +167,23 @@ export function MarketDashboard() {
         setCandlePhase(bars.length === 0 ? "empty" : "ready");
       })
       .catch((error: unknown) => {
-        if (request !== requestRef.current) return;
+        if (!active || !session.isCurrent(requestId)) return;
         setCandleError(error instanceof Error ? error.message : "Candle history failed");
         setCandlePhase((phase) => (phase === "ready" ? "ready" : "error"));
       });
+    return () => {
+      active = false;
+    };
   }, [exchangeId, instrumentId, instrument?.price_decimals, resolution, reloadToken]);
 
-  const price = lastCandle?.close ?? instrument?.last_trade_price ?? null;
+  // Live last-trade price stays unset: this console does not subscribe to trades.
+  // Candle close is the fallback. The discovery snapshot is used only before a candle.
+  const displayed = selectDisplayedPrice({
+    lastTradePrice: null,
+    candleClose: lastCandle?.close ?? null,
+    snapshotLastTradePrice: instrument?.last_trade_price ?? null,
+  });
+  const price = displayed.price;
   const change = instrument?.daily_price_change ?? null;
   const changeValue = change === null ? null : Number(change);
 
@@ -231,8 +228,8 @@ export function MarketDashboard() {
               instruments={instruments}
               selectedId={instrumentId}
               disabled={catalogPhase !== "ready"}
+              exchange={exchangeId}
               onSelect={(next) => {
-                pendingLive.current = null;
                 chartRef.current?.clear();
                 setLastCandle(null);
                 setCandlePhase("loading");
@@ -251,7 +248,6 @@ export function MarketDashboard() {
                   aria-pressed={item === resolution}
                   onClick={() => {
                     if (item === resolution) return;
-                    pendingLive.current = null;
                     chartRef.current?.clear();
                     setLastCandle(null);
                     setCandlePhase("loading");
@@ -266,7 +262,7 @@ export function MarketDashboard() {
         </div>
 
         <div className="min-w-44">
-          <p className="text-xs text-muted-foreground uppercase">Last</p>
+          <p className="text-xs text-muted-foreground uppercase">{priceSourceLabel(displayed.source)}</p>
           <p className="font-mono text-3xl leading-none tabular-nums">
             {price && instrument ? formatPrice(price, instrument.price_decimals) : "—"}
           </p>

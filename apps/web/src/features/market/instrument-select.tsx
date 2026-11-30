@@ -14,6 +14,7 @@ import type { Instrument } from "@/types/market";
 
 type InstrumentSelectProps = {
   instruments: Instrument[];
+  exchange: string;
   selectedId: number | null;
   disabled?: boolean;
   onSelect: (instrument: Instrument) => void;
@@ -21,12 +22,16 @@ type InstrumentSelectProps = {
 
 export function InstrumentSelect({
   instruments,
+  exchange,
   selectedId,
   disabled = false,
   onSelect,
 }: InstrumentSelectProps) {
   const [open, setOpen] = useState(false);
-  const selected = instruments.find((instrument) => instrument.market_id === selectedId) ?? null;
+  const selected =
+    instruments.find(
+      (instrument) => instrument.exchange === exchange && instrument.market_id === selectedId,
+    ) ?? null;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -50,8 +55,8 @@ export function InstrumentSelect({
             <CommandGroup>
               {instruments.map((instrument) => (
                 <CommandItem
-                  key={instrument.market_id}
-                  value={`${instrument.symbol} ${instrument.kind} ${instrument.market_id}`}
+                  key={`${instrument.exchange}:${instrument.market_id}`}
+                  value={`${instrument.exchange} ${instrument.symbol} ${instrument.kind} ${instrument.market_id}`}
                   data-checked={instrument.market_id === selectedId ? true : undefined}
                   onSelect={() => {
                     onSelect(instrument);

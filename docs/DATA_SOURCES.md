@@ -23,7 +23,7 @@ A restricted region can open the same socket with `?readonly=true`. If the plain
 
 The response has `order_book_details` (perps) and `spot_order_book_details` (spot). Binary options are not in this payload. Books without a symbol, market id, price decimals, size decimals, or minimum size are skipped. `market_config.hidden` marks a book as hidden. The console requests active, non-hidden instruments.
 
-The initial selection is the active instrument with the highest `daily_quote_token_volume`. Nothing in the code names a particular market.
+The initial selection compares `daily_quote_token_volume` only inside one quote asset. The denominator is `quote_asset_id` on that exchange. `orderBookDetails` has no verified USD volume, so a volume in one quote asset is never ranked against a volume in another. The largest quote group is used. Equal-sized groups break the tie by quote asset id, then by symbol and market id inside the group. An instrument with no `quote_asset_id` is not volume-ranked. Nothing in the code names a particular market.
 
 ## Historical candles
 
@@ -33,12 +33,14 @@ The initial selection is the active instrument with the highest `daily_quote_tok
 | --- | --- |
 | `market_id` | Discovered market id |
 | `resolution` | `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `12h`, `1d` |
-| `start_timestamp`, `end_timestamp` | Unix milliseconds |
-| `count_back` | Requested bar count |
+| `start_timestamp`, `end_timestamp` | Unix milliseconds, aligned to the resolution |
+| `count_back` | Requested bar count. With an explicit range this is a hint, not a strict length |
 | `set_timestamp_to_end` | `false` so `t` is the candle open |
 | `merge_mark_price` | `false` so history matches the trade-candle stream |
 
-The call returns at most 500 candles. Zero-valued fields may be omitted; missing volume is treated as zero, and a candle missing a price is dropped. Abbreviated fields used: `t`, `o`, `h`, `l`, `c`, `v` (base volume), `V` (quote volume), `i` (last trade id). Unadjusted `O`, `H`, `L`, and `C` are ignored.
+`start_timestamp` is the open of the oldest of the requested buckets and is inclusive. `end_timestamp` is the next resolution boundary after the bucket that contains the request time, so the in-progress candle is inside the range and the following candle is not. Both values sit on a timeframe boundary. Lighter does not document the end bound as inclusive or exclusive; candles with `t` at or after the requested end are dropped locally.
+
+The call returns at most 500 candles and may return fewer. A short array is partial history: missing opens are not synthesized. Duplicate opens keep the candle with the greater last trade id. Zero-valued fields may be omitted; missing volume is treated as zero, and a candle missing a price is dropped. Abbreviated fields used: `t`, `o`, `h`, `l`, `c`, `v` (base volume), `V` (quote volume), `i` (last trade id). Unadjusted `O`, `H`, `L`, and `C` are ignored. Candle `c` stays the candle close. It is not stored as `last_trade_price`.
 
 ## Live candles
 
@@ -48,7 +50,13 @@ Subscribe:
 {"type": "subscribe", "channel": "candle/{market_id}/{resolution}"}
 ```
 
-Responses use a colon channel, for example `candle:0:1m`, with `type` `subscribed/candle` or `update/candle`. `candles` holds one bar, or two on a rollover, with `candles[0]` the older bar. Unsubscribe uses the same channel string and `"type": "unsubscribe"`, matching the documented order-book control message.
+Responses use a colon channel, for example `candle:0:1m`, with `type` `subscribed/candle` or `update/candle`. `subscribed/candle` is the acknowledgement. `update/candle` is not. `candles` holds one bar, or two on a rollover, with `candles[0]` the older bar. An acknowledgement with no usable candles still confirms the channel.
+
+The hub keeps four states for each channel on the current connection: desired (a browser still wants it), sent (the subscribe frame was written), confirmed (the acknowledgement arrived), and pending unsubscribe (the unsubscribe frame was written). The docs do not define an unsubscribe acknowledgement, so a channel is not confirmed after that write. Disconnect clears sent, confirmed, pending, and failed state. The next connection subscribes again and waits for a new acknowledgement.
+
+An error that includes a candle channel, in either `candle:1:1m` or `candle/1/1m` form, fails that channel. An error with no channel fails the subscription only when exactly one subscribe is still unacknowledged. A failed channel is not confirmed. It is not retried on that connection until the browser subscribes to it again.
+
+Unsubscribe uses the same channel string and `"type": "unsubscribe"`, matching the documented order-book control message.
 
 The service sends WebSocket ping frames every 50 seconds. The docs require some frame at least every 2 minutes. Ping frames do not count toward the client message limit; a JSON `{"type":"ping"}` would.
 
@@ -62,7 +70,7 @@ These public channels are documented and are not used by this milestone:
 | `trade/{market_id}` | Trade updates |
 | `market_stats/all` | Mark, index, funding, and 24h stats |
 
-The chart uses the candle channel, which already carries the latest trade price and volume.
+The chart uses the candle channel. Its close updates as trades occur, and this service keeps that value as candle close rather than a last-trade print. Volume on the histogram is base size (`v`).
 
 ## Rate limits and connections
 
@@ -78,10 +86,12 @@ This process keeps one upstream socket. Instrument metadata is cached for 60 sec
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/health` | Process and upstream socket status |
+| GET | `/health` | Process and upstream socket status. `subscriptions` counts channels with browser listeners. `confirmed_subscriptions` counts channels Lighter has acknowledged on this connection |
 | GET | `/api/exchanges` | Providers and their resolutions |
-| GET | `/api/instruments` | Discovered instruments |
+| GET | `/api/instruments` | Discovered instruments. Lookup is `(exchange, market_id)` |
 | GET | `/api/candles` | Normalized candle history |
-| WS | `/ws` | `subscribe` / `unsubscribe`, then `status`, `candle`, and `error` messages |
+| WS | `/ws` | `subscribe` / `unsubscribe`, then `status`, `subscribed`, `candle`, and `error` messages |
+
+`subscribed` is sent to the browser only after the upstream `subscribed/candle` acknowledgement. A candle for a channel that is not confirmed is not forwarded. Each browser socket has its own sender and a queue of 32 messages; a full queue drops the oldest message so one slow client cannot block the others or grow without a bound.
 
 `daily_price_change` is a Lighter double without a documented unit. Samples on active markets match percentage points, and the console prints it as a 24h percent.

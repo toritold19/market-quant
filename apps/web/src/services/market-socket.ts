@@ -1,4 +1,4 @@
-import type { Candle, FeedStatus } from "@/types/market";
+import type { Candle, FeedConnection, FeedStatus } from "@/types/market";
 
 type Listener = {
   onStatus: (status: FeedStatus) => void;
@@ -21,6 +21,7 @@ export function openMarketSocket(listener: Listener): MarketSocket {
   let retryMs = 1000;
   let retryTimer = 0;
   let desired: { exchange: string; marketId: number; resolution: string } | null = null;
+  let upstream: FeedConnection | null = null;
 
   const connect = () => {
     if (stopped) return;
@@ -38,9 +39,15 @@ export function openMarketSocket(listener: Listener): MarketSocket {
       if (resync) listener.onResync();
     };
     next.onmessage = (event) => {
-      handleMessage(String(event.data), listener);
+      if (stopped || socket !== next) return;
+      handleMessage(String(event.data), listener, (connection) => {
+        const previous = upstream;
+        upstream = connection;
+        if (shouldResyncHistory(previous, connection)) listener.onResync();
+      });
     };
     next.onerror = () => {
+      if (stopped || socket !== next) return;
       listener.onError("The market stream hit a connection error");
     };
     next.onclose = () => {
@@ -93,7 +100,18 @@ function socketUrl(): string {
   return `${protocol}//${window.location.host}/ws`;
 }
 
-function handleMessage(raw: string, listener: Listener) {
+export function shouldResyncHistory(
+  previous: FeedConnection | null,
+  next: FeedConnection,
+): boolean {
+  return previous === "reconnecting" && next === "connected";
+}
+
+function handleMessage(
+  raw: string,
+  listener: Listener,
+  onUpstream?: (connection: FeedConnection) => void,
+) {
   let payload: unknown;
   try {
     payload = JSON.parse(raw);
@@ -103,6 +121,7 @@ function handleMessage(raw: string, listener: Listener) {
   }
   if (!isRecord(payload) || typeof payload.type !== "string") return;
   if (payload.type === "status" && isFeedState(payload.connection)) {
+    onUpstream?.(payload.connection);
     listener.onStatus({
       connection: payload.connection,
       detail: typeof payload.detail === "string" ? payload.detail : null,

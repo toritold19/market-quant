@@ -22,7 +22,9 @@ A future exchange is a new provider plus a registry entry. The history service, 
 
 ## Active instrument
 
-The API can serve any discovered market. Each browser socket subscribes to one market and one resolution. The console keeps a single selection. The upstream socket subscribes only to channels that still have listeners and resubscribes after a disconnect.
+The API can serve any discovered market. Instruments are keyed by exchange and market id, so a market id from another provider cannot collide with a Lighter id. Each browser socket subscribes to one market and one resolution. The console keeps a single selection. The upstream socket subscribes only to channels that still have listeners and resubscribes after a disconnect.
+
+An upstream channel is confirmed only after Lighter sends `subscribed/candle` for it. `update/candle` does not confirm a subscription. The browser `subscribed` message is sent after that acknowledgement. A failed subscription is removed from the confirmed set.
 
 ## Time and precision
 
@@ -30,6 +32,14 @@ Candle open times are Unix milliseconds on the wire and UTC `datetime` values in
 
 JSON numbers from Lighter are parsed with `parse_float=Decimal`, so a value such as `0.3` stays `0.3`. The chart then converts those strings with `Number` because the canvas series API requires JavaScript numbers. The price readout continues to use the decimal string and the instrument's `price_decimals`.
 
+## Prices
+
+`last_trade_price` is a trade price. Candle `close` is not one, and the candle stream never copies `close` into `last_trade_price`. The headline prefers a live last-trade price. This service does not subscribe to the trade channel, so that value stays unset. The latest candle close is the fallback. The discovery snapshot is used only before either live value exists, and the label says which source is on screen.
+
 ## Live updates
 
-Historical candles are loaded with `setData`. A live candle calls `series.update`, which replaces the bar when the open time matches the last bar and appends it when the open time is newer. Older bars are ignored. A rollover message can contain the closed bar and the new bar; they are applied oldest first. After the browser or the upstream socket reconnects, the console reloads history and replaces the series so a gap is filled without duplicating bars.
+Historical candles are loaded with `setData`. A live candle calls `series.update`, which replaces the bar when the open time matches the last bar and appends it when the open time is newer. Older bars are ignored. A rollover message can contain the closed bar and the new bar; they are applied oldest first. A candle that arrives while history is loading is kept and applied after `setData`, including when it updates the current bar. A response for an older instrument or timeframe is discarded.
+
+After the browser socket reconnects, or the upstream feed moves from `reconnecting` to `connected`, the console reloads history and replaces the series so a gap is filled without duplicating bars. Messages for the previous selection are ignored.
+
+Each browser socket has its own send queue, capped at 32 messages. A full queue drops the oldest message. One slow browser cannot delay the others. Disconnect cancels that socket's sender.

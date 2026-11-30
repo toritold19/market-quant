@@ -13,6 +13,7 @@ function instrument(overrides: Partial<Instrument>): Instrument {
     status: "active",
     price_decimals: 2,
     size_decimals: 2,
+    quote_asset_id: 3,
     min_base_amount: "1",
     min_quote_amount: "1",
     last_trade_price: "10",
@@ -38,6 +39,66 @@ describe("instrument selection", () => {
     const selected = chooseInitialInstrument([
       instrument({ symbol: "ZULU", market_id: 2, daily_quote_volume: "8" }),
       instrument({ symbol: "ALPHA", market_id: 4, daily_quote_volume: "8" }),
+    ]);
+    expect(selected?.symbol).toBe("ALPHA");
+  });
+
+  it("does not rank a larger volume denominated in a different quote asset", () => {
+    const selected = chooseInitialInstrument([
+      instrument({
+        symbol: "USDC-A",
+        market_id: 1,
+        quote_asset_id: 3,
+        daily_quote_volume: "10",
+      }),
+      instrument({
+        symbol: "USDC-B",
+        market_id: 2,
+        quote_asset_id: 3,
+        daily_quote_volume: "50",
+      }),
+      instrument({
+        symbol: "BTC-QUOTE",
+        market_id: 3,
+        quote_asset_id: 1,
+        daily_quote_volume: "1000000",
+      }),
+    ]);
+    expect(selected?.symbol).toBe("USDC-B");
+  });
+
+  it("breaks equal-sized quote groups by quote id, not by volume", () => {
+    const selected = chooseInitialInstrument([
+      instrument({
+        symbol: "SMALL",
+        market_id: 1,
+        quote_asset_id: 1,
+        daily_quote_volume: "1",
+      }),
+      instrument({
+        symbol: "HUGE",
+        market_id: 2,
+        quote_asset_id: 2,
+        daily_quote_volume: "999999",
+      }),
+    ]);
+    expect(selected?.symbol).toBe("SMALL");
+  });
+
+  it("does not rank instruments whose quote asset is unknown", () => {
+    const selected = chooseInitialInstrument([
+      instrument({
+        symbol: "ZULU",
+        market_id: 2,
+        quote_asset_id: null,
+        daily_quote_volume: "1000",
+      }),
+      instrument({
+        symbol: "ALPHA",
+        market_id: 4,
+        quote_asset_id: null,
+        daily_quote_volume: "1",
+      }),
     ]);
     expect(selected?.symbol).toBe("ALPHA");
   });
