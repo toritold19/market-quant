@@ -1,0 +1,29 @@
+name: market-intelligence
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: infra/api.Dockerfile
+    ports:
+      - "8741:8741"
+    environment:
+      API_HOST: 0.0.0.0
+      API_PORT: "8741"
+      LOG_LEVEL: INFO
+      CORS_ORIGINS: http://localhost:8742,http://127.0.0.1:8742
+      LIGHTER_REST_BASE_URL: https://mainnet.zklighter.elliot.ai
+      LIGHTER_WS_URL: wss://mainnet.zklighter.elliot.ai/stream
+      INSTRUMENT_CACHE_SECONDS: "60"
+      CANDLE_DEFAULT_LIMIT: "300"
+      CANDLE_MAX_LIMIT: "500"
+  web:
+    build:
+      context: ..
+      dockerfile: infra/web.Dockerfile
+    ports:
+      - "8742:8742"
+    environment:
+      VITE_PROXY_TARGET: http://api:8741
+    depends_on:
+      - api

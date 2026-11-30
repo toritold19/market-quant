@@ -1,0 +1,144 @@
+import type { Candle, FeedStatus } from "@/types/market";
+
+type Listener = {
+  onStatus: (status: FeedStatus) => void;
+  onCandle: (candle: Candle) => void;
+  onResync: () => void;
+  onError: (message: string) => void;
+};
+
+export type MarketSocket = {
+  subscribe: (exchange: string, marketId: number, resolution: string) => void;
+  close: () => void;
+};
+
+const FEED_STATES = new Set(["connecting", "connected", "reconnecting", "disconnected"]);
+
+export function openMarketSocket(listener: Listener): MarketSocket {
+  let socket: WebSocket | null = null;
+  let stopped = false;
+  let sawOpen = false;
+  let retryMs = 1000;
+  let retryTimer = 0;
+  let desired: { exchange: string; marketId: number; resolution: string } | null = null;
+
+  const connect = () => {
+    if (stopped) return;
+    listener.onStatus({
+      connection: sawOpen ? "reconnecting" : "connecting",
+      detail: null,
+    });
+    const next = new WebSocket(socketUrl());
+    socket = next;
+    next.onopen = () => {
+      const resync = sawOpen;
+      sawOpen = true;
+      retryMs = 1000;
+      sendDesired();
+      if (resync) listener.onResync();
+    };
+    next.onmessage = (event) => {
+      handleMessage(String(event.data), listener);
+    };
+    next.onerror = () => {
+      listener.onError("The market stream hit a connection error");
+    };
+    next.onclose = () => {
+      if (stopped || socket !== next) return;
+      sawOpen = true;
+      listener.onStatus({
+        connection: "reconnecting",
+        detail: "Connection to the market service closed",
+      });
+      retryTimer = window.setTimeout(connect, retryMs);
+      retryMs = Math.min(retryMs * 2, 15_000);
+    };
+  };
+
+  const sendDesired = () => {
+    if (!socket || socket.readyState !== WebSocket.OPEN || !desired) return;
+    socket.send(
+      JSON.stringify({
+        type: "subscribe",
+        exchange: desired.exchange,
+        market_id: desired.marketId,
+        resolution: desired.resolution,
+      }),
+    );
+  };
+
+  connect();
+
+  return {
+    subscribe(exchange, marketId, resolution) {
+      desired = { exchange, marketId, resolution };
+      sendDesired();
+    },
+    close() {
+      stopped = true;
+      window.clearTimeout(retryTimer);
+      const current = socket;
+      if (!current) return;
+      if (current.readyState === WebSocket.CONNECTING) {
+        current.addEventListener("open", () => current.close(), { once: true });
+        return;
+      }
+      current.close();
+    },
+  };
+}
+
+function socketUrl(): string {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/ws`;
+}
+
+function handleMessage(raw: string, listener: Listener) {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    listener.onError("The market service sent a message that is not JSON");
+    return;
+  }
+  if (!isRecord(payload) || typeof payload.type !== "string") return;
+  if (payload.type === "status" && isFeedState(payload.connection)) {
+    listener.onStatus({
+      connection: payload.connection,
+      detail: typeof payload.detail === "string" ? payload.detail : null,
+    });
+    return;
+  }
+  if (payload.type === "error" && typeof payload.message === "string") {
+    listener.onError(payload.message);
+    return;
+  }
+  if (payload.type === "candle" && isCandle(payload.candle)) {
+    listener.onCandle(payload.candle);
+  }
+}
+
+function isFeedState(value: unknown): value is FeedStatus["connection"] {
+  return typeof value === "string" && FEED_STATES.has(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isCandle(value: unknown): value is Candle {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.exchange === "string" &&
+    typeof value.market_id === "number" &&
+    typeof value.resolution === "string" &&
+    typeof value.open_time === "string" &&
+    typeof value.open_time_ms === "number" &&
+    typeof value.open === "string" &&
+    typeof value.high === "string" &&
+    typeof value.low === "string" &&
+    typeof value.close === "string" &&
+    typeof value.base_volume === "string" &&
+    typeof value.quote_volume === "string"
+  );
+}
