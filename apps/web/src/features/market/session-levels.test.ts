@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildActivityEvents, formatInZone, overlayLines, sessionBands } from "@/features/market/session-levels";
+import { buildActivityEvents, formatInZone, overlayLines, sessionBands, sessionRange } from "@/features/market/session-levels";
 import type { SessionLevels, SessionSnapshot } from "@/types/market";
 
 function levels(overrides: Partial<SessionLevels> = {}): SessionLevels {
@@ -177,6 +177,20 @@ describe("session bands", () => {
     const band = bands.find((item) => item.startSec === from / 1000);
     expect(band?.name).toBe("Asia");
     expect(band?.endSec).toBe(Date.UTC(2026, 0, 15, 9, 0) / 1000);
+  });
+
+  it("reads the box from candles inside the window and does not invent one", () => {
+    const range = sessionRange(
+      [
+        { time: 50, high: 12, low: 9 },
+        { time: 100, high: 15, low: 11 },
+        { time: 200, high: 8, low: 7 },
+      ],
+      100,
+      200,
+    );
+    expect(range).toEqual({ high: 15, low: 11 });
+    expect(sessionRange([{ time: 10, high: 1, low: 1 }], 100, 200)).toBeNull();
   });
 
   it("keeps the Tokyo UTC span in July", () => {

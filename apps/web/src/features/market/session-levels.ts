@@ -43,6 +43,13 @@ export type ChartSessionBand = {
   endSec: number;
   color: string;
   labelColor: string;
+  stroke: string;
+};
+
+export type SessionBar = {
+  time: number;
+  high: number;
+  low: number;
 };
 
 export type SessionClock = {
@@ -78,10 +85,10 @@ const RANGE_COLOR: Record<string, string> = {
   new_york: NEW_YORK,
 };
 
-const BAND_STYLE: Record<string, { color: string; labelColor: string }> = {
-  asia: { color: "rgba(14, 78, 68, 0.42)", labelColor: "#c5ebe3" },
-  london: { color: "rgba(64, 70, 46, 0.46)", labelColor: "#e4dfc8" },
-  new_york: { color: "rgba(112, 46, 50, 0.42)", labelColor: "#f3c9c4" },
+const BAND_STYLE: Record<string, { color: string; labelColor: string; stroke: string }> = {
+  asia: { color: "rgba(18, 92, 78, 0.22)", labelColor: "#b7ebe0", stroke: "rgba(120, 196, 176, 0.9)" },
+  london: { color: "rgba(70, 78, 40, 0.2)", labelColor: "#e6e0c4", stroke: "rgba(196, 186, 120, 0.9)" },
+  new_york: { color: "rgba(120, 42, 48, 0.22)", labelColor: "#f0b8b4", stroke: "rgba(214, 96, 96, 0.95)" },
 };
 
 const DRAWABLE = new Set(["complete", "provisional"]);
@@ -184,10 +191,30 @@ export function sessionBands(clocks: readonly SessionClock[], fromMs: number, to
         endSec: Math.floor(endMs / 1000),
         color: style.color,
         labelColor: style.labelColor,
+        stroke: style.stroke,
       });
     }
   }
   return bands.sort((left, right) => left.startSec - right.startSec || left.id.localeCompare(right.id));
+}
+
+export function sessionRange(
+  bars: readonly SessionBar[],
+  startSec: number,
+  endSec: number,
+): { high: number; low: number } | null {
+  let high = Number.NEGATIVE_INFINITY;
+  let low = Number.POSITIVE_INFINITY;
+  let count = 0;
+  for (const bar of bars) {
+    if (bar.time < startSec || bar.time >= endSec) continue;
+    if (!Number.isFinite(bar.high) || !Number.isFinite(bar.low) || bar.high < bar.low) continue;
+    high = Math.max(high, bar.high);
+    low = Math.min(low, bar.low);
+    count += 1;
+  }
+  if (count === 0) return null;
+  return { high, low };
 }
 
 export function buildActivityEvents(input: {

@@ -328,29 +328,6 @@ export function MarketDashboard() {
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <h1 className="text-sm font-medium tracking-tight">Market Quant</h1>
-          <nav className="flex flex-wrap gap-1" aria-label="Secciones">
-            {(
-              [
-                ["mercado", "Mercado"],
-                ["flujo", "Flujo"],
-                ["sesiones", "Sesiones"],
-                ["eventos", "Eventos"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={view === id}
-                className={`px-1.5 py-0.5 text-[11px] tracking-wide uppercase ${view === id ? "text-[#d9d6c8]" : "text-[#8a8880]"}`}
-                onClick={() => setView(id)}
-              >
-                {label}
-              </button>
-            ))}
-            <button type="button" disabled className="px-1.5 py-0.5 text-[11px] tracking-wide text-[#5c5b56] uppercase">
-              AI Arena
-            </button>
-          </nav>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           <ConnectionStatus status={feed} />
@@ -361,7 +338,7 @@ export function MarketDashboard() {
       </header>
 
       <section className="grid gap-3 border-b border-white/10 px-3 py-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
-        <div className="grid min-w-0 gap-2 sm:grid-cols-[8rem_minmax(0,16rem)_minmax(0,1fr)] sm:items-end">
+        <div className="grid min-w-0 gap-2 sm:grid-cols-[8rem_minmax(0,16rem)] sm:items-end">
           <label className="grid gap-1 text-[11px] text-[#8a8880]">
             Exchange
             <select
@@ -408,29 +385,6 @@ export function MarketDashboard() {
               }}
             />
           </div>
-          <div className="grid min-w-0 gap-1 text-[11px] text-[#8a8880]">
-            Timeframe
-            <div className="flex flex-wrap gap-1" role="group" aria-label="Timeframe">
-              {resolutions.map((item) => (
-                <Button
-                  key={item}
-                  size="sm"
-                  variant={item === resolution ? "default" : "outline"}
-                  aria-pressed={item === resolution}
-                  onClick={() => {
-                    if (item === resolution) return;
-                    chartRef.current?.clear();
-                    setLastCandle(null);
-                    setCandleConfirmed(false);
-                    setCandlePhase("loading");
-                    setResolution(item);
-                  }}
-                >
-                  {item}
-                </Button>
-              ))}
-            </div>
-          </div>
         </div>
 
         <div className="min-w-0 sm:min-w-44">
@@ -457,25 +411,50 @@ export function MarketDashboard() {
         </div>
       </section>
 
-      {view === "mercado" ? (
-        <OverviewStrip
-          snapshot={sessionView}
-          priceDecimals={instrument?.price_decimals ?? 2}
-          dailyChange={change}
-          displayZone={displayZone}
-          zones={zones}
-          onZone={setDisplayZone}
-        />
-      ) : null}
-      {view === "mercado" || view === "sesiones" ? (
-        <SessionBoard
-          snapshot={sessionView}
-          priceDecimals={instrument?.price_decimals ?? 2}
-          sizeDecimals={instrument?.size_decimals ?? 4}
-          displayZone={displayZone}
-          expanded={view === "sesiones"}
-        />
-      ) : null}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-2 py-1">
+        <nav className="flex flex-wrap gap-1" aria-label="Secciones">
+          {(
+            [
+              ["mercado", "Mercado"],
+              ["flujo", "Flujo"],
+              ["sesiones", "Sesiones"],
+              ["eventos", "Eventos"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={view === id}
+              className={`border px-2 py-0.5 text-[11px] tracking-wide uppercase ${
+                view === id ? "border-[#c4a574] text-[#d9d6c8]" : "border-transparent text-[#8a8880]"
+              }`}
+              onClick={() => setView(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+        <div className="flex flex-wrap gap-1" role="group" aria-label="Timeframe">
+          {resolutions.map((item) => (
+            <Button
+              key={item}
+              size="sm"
+              variant={item === resolution ? "default" : "outline"}
+              aria-pressed={item === resolution}
+              onClick={() => {
+                if (item === resolution) return;
+                chartRef.current?.clear();
+                setLastCandle(null);
+                setCandleConfirmed(false);
+                setCandlePhase("loading");
+                setResolution(item);
+              }}
+            >
+              {item}
+            </Button>
+          ))}
+        </div>
+      </div>
 
       <section
         hidden={!showChart}
@@ -546,6 +525,25 @@ export function MarketDashboard() {
           </aside>
         ) : null}
       </section>
+      {view === "mercado" ? (
+        <OverviewStrip
+          snapshot={sessionView}
+          priceDecimals={instrument?.price_decimals ?? 2}
+          dailyChange={change}
+          displayZone={displayZone}
+          zones={zones}
+          onZone={setDisplayZone}
+        />
+      ) : null}
+      {view === "mercado" || view === "sesiones" ? (
+        <SessionBoard
+          snapshot={sessionView}
+          priceDecimals={instrument?.price_decimals ?? 2}
+          sizeDecimals={instrument?.size_decimals ?? 4}
+          displayZone={displayZone}
+          expanded={view === "sesiones"}
+        />
+      ) : null}
       {view === "flujo" ? (
         <section className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_20rem]">
           <div className="min-w-0">
