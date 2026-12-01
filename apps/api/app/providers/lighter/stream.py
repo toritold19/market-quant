@@ -8,14 +8,18 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.domain.models import Candle
+from app.domain.order_book import IncomingOrderBook
 from app.domain.resolutions import RESOLUTION_MS
-from app.providers.lighter.normalize import candle_from_wire
+from app.providers.lighter.normalize import candle_from_wire, order_book_from_wire
 
 logger = logging.getLogger(__name__)
 
 _RESPONSE_CHANNEL = re.compile(r"^candle:(?P<market>\d+):(?P<resolution>[A-Za-z0-9]+)$")
 _REQUEST_CHANNEL = re.compile(r"^candle/(?P<market>\d+)/(?P<resolution>[A-Za-z0-9]+)$")
+_ORDER_BOOK_RESPONSE = re.compile(r"^order_book:(?P<market>\d+)$")
+_ORDER_BOOK_REQUEST = re.compile(r"^order_book/(?P<market>\d+)$")
 _CANDLE_TYPES = {"subscribed/candle", "update/candle"}
+_ORDER_BOOK_TYPES = {"subscribed/order_book", "update/order_book"}
 
 
 @dataclass(frozen=True)
@@ -24,6 +28,8 @@ class ParsedStreamMessage:
     market_id: int | None = None
     resolution: str | None = None
     candles: tuple[Candle, ...] = ()
+    order_book: IncomingOrderBook | None = None
+    stream: str | None = None
     detail: str | None = None
 
 
@@ -32,17 +38,20 @@ def parse_lighter_message(payload: object, *, exchange: str = "lighter") -> Pars
         return ParsedStreamMessage(kind="ignored", detail="non-object")
     message_type = payload.get("type")
     if "error" in payload and not _is_data_type(message_type):
-        market_id, resolution = _error_identity(payload)
+        stream, market_id, resolution = _error_identity(payload)
         return ParsedStreamMessage(
             kind="error",
             detail=_error_detail(payload.get("error")),
             market_id=market_id,
             resolution=resolution,
+            stream=stream,
         )
     if message_type == "connected":
         return ParsedStreamMessage(kind="connected")
     if message_type == "pong":
         return ParsedStreamMessage(kind="pong")
+    if message_type in _ORDER_BOOK_TYPES:
+        return _parse_order_book(payload, message_type)
     if message_type not in _CANDLE_TYPES:
         detail = message_type if isinstance(message_type, str) else None
         return ParsedStreamMessage(kind="ignored", detail=detail)
@@ -100,6 +109,46 @@ def candle_channel(market_id: int, resolution: str) -> str:
     return f"candle/{market_id}/{resolution}"
 
 
+def order_book_channel(market_id: int) -> str:
+    return f"order_book/{market_id}"
+
+
+def _parse_order_book(payload: dict[str, Any], message_type: object) -> ParsedStreamMessage:
+    """``subscribed/order_book`` is the acknowledgement and the full snapshot.
+
+    ``update/order_book`` is a batch of level changes. It does not acknowledge
+    the subscription. The response channel uses a colon, for example
+    ``order_book:0``.
+    """
+
+    market_id = _order_book_market(payload.get("channel"))
+    if market_id is None:
+        channel = payload.get("channel")
+        if not isinstance(channel, str):
+            return ParsedStreamMessage(
+                kind="error",
+                detail="Order book message is missing a channel",
+            )
+        return ParsedStreamMessage(kind="ignored", detail=channel)
+    incoming = order_book_from_wire(payload.get("order_book"))
+    kind = "order_book_snapshot" if message_type == "subscribed/order_book" else "order_book_update"
+    return ParsedStreamMessage(
+        kind=kind,
+        market_id=market_id,
+        order_book=incoming,
+        stream="order_book",
+    )
+
+
+def _order_book_market(channel: object) -> int | None:
+    if not isinstance(channel, str):
+        return None
+    match = _ORDER_BOOK_RESPONSE.fullmatch(channel)
+    if match is None:
+        return None
+    return int(match.group("market"))
+
+
 def _is_data_type(message_type: object) -> bool:
     return isinstance(message_type, str) and (
         message_type.startswith("subscribed/") or message_type.startswith("update/")
@@ -118,12 +167,13 @@ def _response_identity(channel: object) -> tuple[int, str] | None:
     return int(match.group("market")), resolution
 
 
-def _error_identity(payload: dict[str, Any]) -> tuple[int | None, str | None]:
+def _error_identity(payload: dict[str, Any]) -> tuple[str | None, int | None, str | None]:
     """Use a channel echoed on an error when one is present.
 
     The docs say an error may carry an id for the request. They do not define
-    a channel field. When a candle channel is present, in either the colon
-    response form or the slash request form, it identifies the subscription.
+    a channel field. When a candle or order book channel is present, in either
+    the colon response form or the slash request form, it identifies the
+    subscription. The result is ``(stream, market_id, resolution)``.
     """
 
     candidates: list[object] = [payload.get("channel")]
@@ -133,14 +183,17 @@ def _error_identity(payload: dict[str, Any]) -> tuple[int | None, str | None]:
     for candidate in candidates:
         if not isinstance(candidate, str):
             continue
+        book = _ORDER_BOOK_RESPONSE.fullmatch(candidate) or _ORDER_BOOK_REQUEST.fullmatch(candidate)
+        if book is not None:
+            return "order_book", int(book.group("market")), None
         match = _RESPONSE_CHANNEL.fullmatch(candidate) or _REQUEST_CHANNEL.fullmatch(candidate)
         if match is None:
             continue
         resolution = match.group("resolution")
         if resolution not in RESOLUTION_MS:
             continue
-        return int(match.group("market")), resolution
-    return None, None
+        return "candle", int(match.group("market")), resolution
+    return None, None, None
 
 
 def _candles_from_list(

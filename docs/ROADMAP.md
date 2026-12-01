@@ -1,12 +1,14 @@
 # Roadmap
 
-This milestone is the read-only console for one Lighter instrument at a time: discovery, candle history, a live candle stream, and a candlestick chart with volume.
+This milestone is the read-only console for one Lighter instrument at a time: discovery, candle history, a live candle stream, a candlestick chart with volume, and the selected instrument's order book.
+
+The order book is maintained on `order_book/{market_id}` beside the candle channel. Nonce checks invalidate a broken book, and a new snapshot is required before it is live again. The chart stays on the candle stream. There is a small debug readout for the book, not a depth panel. Still no orders.
 
 ## Next
 
-Add a depth and trades panel for the same selected instrument.
+Add the trades stream for the same selected instrument.
 
-The order book and trade channels are already documented (`order_book/{market_id}`, `trade/{market_id}`). The live hub can subscribe to those channels beside the candle channel, with nonce checks on book deltas and a resubscribe when `begin_nonce` does not match. The chart stays on the candle stream. The headline already has a separate last-trade field, so trade prints can fill it without replacing candle close. Still no orders.
+`trade/{market_id}` is documented and is not subscribed yet. The headline already has a separate last-trade field, so trade prints can fill it without replacing candle close. Still no orders.
 
 ## After that
 

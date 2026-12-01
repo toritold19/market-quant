@@ -15,8 +15,14 @@ from websockets.asyncio.client import connect
 from app.core.config import Settings
 from app.core.decimals import loads_decimal
 from app.domain.models import Candle
-from app.market_data.subscriptions import ChannelKey, UpstreamBook
-from app.providers.lighter.stream import candle_channel, parse_lighter_message
+from app.domain.order_book import BookStatus, OrderBookEngine, OrderBookView
+from app.market_data.subscriptions import ChannelKey, OrderBookKey, UpstreamBook
+from app.providers.lighter.stream import (
+    ParsedStreamMessage,
+    candle_channel,
+    order_book_channel,
+    parse_lighter_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -29,12 +35,21 @@ class ClientSocket(Protocol):
 
 
 class _Outbox:
-    """Bounded queue drained by one task so a slow socket cannot stall the fan-out."""
+    """Bounded queue drained by one task so a slow socket cannot stall the fan-out.
+
+    Candle, status, and error messages use the queue. A full queue drops the
+    oldest of those messages. Order book state does not: each client keeps
+    only the latest full book, so a dropped candle cannot discard an
+    invalidation or leave a stale live book in front of a newer one.
+    """
 
     def __init__(self, limit: int) -> None:
         self.queue: asyncio.Queue[str] = asyncio.Queue(maxsize=limit)
         self.task: asyncio.Task[None] | None = None
         self.dropped = 0
+        self.book_text: str | None = None
+        self.book_version = 0
+        self.wake = asyncio.Event()
 
     def offer(self, text: str) -> None:
         if self.queue.full():
@@ -47,15 +62,23 @@ class _Outbox:
             self.queue.put_nowait(text)
         except asyncio.QueueFull:
             self.dropped += 1
+        self.wake.set()
+
+    def offer_book(self, text: str) -> None:
+        self.book_text = text
+        self.book_version += 1
+        self.wake.set()
 
 
 class LiveMarketHub:
-    """Keeps a public Lighter stream and forwards candle updates.
+    """Keeps a public Lighter stream and forwards candles and the order book.
 
-    Each browser socket subscribes to one market and resolution. Upstream
-    channels are tracked as desired, sent, confirmed, or pending unsubscribe.
-    A channel is confirmed only after ``subscribed/candle``. Each browser
-    connection has its own bounded send queue.
+    Each browser socket subscribes to one market and resolution. That selection
+    also subscribes to the market's order book. Upstream channels are tracked
+    as desired, sent, confirmed, or pending unsubscribe. A candle channel is
+    confirmed only after ``subscribed/candle``. An order book channel is
+    confirmed only after ``subscribed/order_book``. Each browser connection has
+    its own bounded send queue, plus one slot for the latest order book state.
     """
 
     def __init__(
@@ -72,7 +95,10 @@ class LiveMarketHub:
         self._clients: dict[ClientSocket, ChannelKey | None] = {}
         self._outboxes: dict[ClientSocket, _Outbox] = {}
         self._channels: dict[ChannelKey, set[ClientSocket]] = {}
-        self._book = UpstreamBook()
+        self._order_channels: dict[OrderBookKey, set[ClientSocket]] = {}
+        self._engines: dict[OrderBookKey, OrderBookEngine] = {}
+        self._book: UpstreamBook[ChannelKey] = UpstreamBook()
+        self._order_upstream: UpstreamBook[OrderBookKey] = UpstreamBook()
         self._ws: Any = None
         self._generation = 0
         self._state = "disconnected"
@@ -93,11 +119,11 @@ class LiveMarketHub:
 
     @property
     def subscription_count(self) -> int:
-        return len(self._channels)
+        return len(self._channels) + len(self._order_channels)
 
     @property
     def confirmed_subscription_count(self) -> int:
-        return len(self._book.confirmed)
+        return len(self._book.confirmed) + len(self._order_upstream.confirmed)
 
     @property
     def confirmed_channels(self) -> set[ChannelKey]:
@@ -106,6 +132,20 @@ class LiveMarketHub:
     @property
     def failed_channels(self) -> set[ChannelKey]:
         return set(self._book.failed)
+
+    @property
+    def confirmed_order_books(self) -> set[OrderBookKey]:
+        return set(self._order_upstream.confirmed)
+
+    @property
+    def failed_order_books(self) -> set[OrderBookKey]:
+        return set(self._order_upstream.failed)
+
+    def order_book_view(self, exchange: str, market_id: int) -> OrderBookView | None:
+        engine = self._engines.get(OrderBookKey(exchange, market_id))
+        if engine is None:
+            return None
+        return engine.view()
 
     async def start(self) -> None:
         if self._task is None:
@@ -157,6 +197,8 @@ class LiveMarketHub:
         resolution: str,
     ) -> None:
         key = ChannelKey(exchange, market_id, resolution)
+        book_key = OrderBookKey(exchange, market_id)
+        view: OrderBookView | None = None
         async with self._lock:
             if client not in self._clients:
                 return
@@ -164,6 +206,17 @@ class LiveMarketHub:
             self._remove_client(client)
             self._channels.setdefault(key, set()).add(client)
             self._book.failed.discard(key)
+            self._order_channels.setdefault(book_key, set()).add(client)
+            self._order_upstream.failed.discard(book_key)
+            engine = self._engines.get(book_key)
+            if engine is None:
+                engine = OrderBookEngine(exchange, market_id)
+                if self._ws is None:
+                    engine.disconnect()
+                self._engines[book_key] = engine
+            view = engine.view()
+        if view is not None:
+            self._offer_book([client], view)
         await self._sync_upstream()
 
     async def unsubscribe(self, client: ClientSocket) -> None:
@@ -211,7 +264,10 @@ class LiveMarketHub:
                     if self._ws is ws:
                         self._ws = None
                     self._book.reset_connection()
+                    self._order_upstream.reset_connection()
                     self._generation += 1
+                    disconnected = _disconnected_books(self._engines, self._order_channels)
+                self._publish_books(disconnected)
             if self._stop.is_set():
                 break
             self._state = "reconnecting"
@@ -244,7 +300,10 @@ class LiveMarketHub:
             logger.info("Lighter stream acknowledged the connection")
             return
         if parsed.kind == "error":
-            await self._handle_upstream_error(parsed.market_id, parsed.resolution, parsed.detail)
+            await self._handle_upstream_error(parsed)
+            return
+        if parsed.kind in {"order_book_snapshot", "order_book_update"}:
+            await self._handle_order_book(parsed)
             return
         if parsed.market_id is None or parsed.resolution is None:
             logger.debug("Ignoring Lighter message %s", parsed.detail or parsed.kind)
@@ -294,42 +353,154 @@ class LiveMarketHub:
             self._offer(client, notice)
         self._offer_candle(targets, candles)
 
-    async def _handle_upstream_error(
-        self,
-        market_id: int | None,
-        resolution: str | None,
-        detail: str | None,
-    ) -> None:
-        message = detail or "Lighter stream error"
+    async def _handle_order_book(self, parsed: ParsedStreamMessage) -> None:
+        if parsed.market_id is None or parsed.order_book is None:
+            return
+        key = OrderBookKey("lighter", parsed.market_id)
+        needs_resync = False
+        reason = parsed.order_book.problem
+        unexpected = False
+        view: OrderBookView | None = None
+        targets: list[ClientSocket] = []
         async with self._lock:
-            key: ChannelKey | None = None
-            if market_id is not None and resolution is not None:
-                key = ChannelKey("lighter", market_id, resolution)
+            engine = self._engines.get(key)
+            desired = key in self._order_channels
+            if parsed.kind == "order_book_snapshot":
+                if not desired:
+                    if key not in self._order_upstream.sent:
+                        self._order_upstream.note_subscribe_sent(key)
+                    unexpected = True
+                elif key in self._order_upstream.sent or key in self._order_upstream.confirmed:
+                    unexpected = False
+                else:
+                    return
             else:
-                key = self._book.sole_unacked()
+                unexpected = False
+                if key not in self._order_upstream.confirmed or engine is None:
+                    return
+            if unexpected:
+                targets = []
+                view = None
+            elif engine is None:
+                return
+            elif parsed.kind == "order_book_snapshot":
+                result = engine.apply_snapshot(parsed.order_book)
+                if result == "applied":
+                    self._order_upstream.confirm(key)
+                elif result == "invalid":
+                    needs_resync = True
+                    reason = engine.view().detail
+                view = engine.view()
+                targets = list(self._order_channels.get(key, ()))
+            else:
+                result = engine.apply_update(parsed.order_book)
+                if result == "ignored":
+                    return
+                if result == "invalid":
+                    needs_resync = True
+                    reason = engine.view().detail
+                view = engine.view()
+                targets = list(self._order_channels.get(key, ()))
+        if unexpected:
+            logger.info("Lighter acknowledged %s after it was no longer desired", key)
+            await self._sync_upstream()
+            return
+        if view is not None:
+            self._offer_book(targets, view)
+        if needs_resync:
+            await self._recover_order_book(key, reason or "order book invalidated")
+
+    async def _recover_order_book(self, key: OrderBookKey, reason: str) -> None:
+        """Drop the live book, then unsubscribe and subscribe for a new snapshot.
+
+        Lighter sends a fresh snapshot only after a new subscription. The book
+        stays unpublished as live until that snapshot applies.
+        """
+
+        async with self._lock:
+            engine = self._engines.get(key)
+            if engine is None or key not in self._order_channels:
+                return
+            if engine.status != BookStatus.INVALID:
+                engine.invalidate(reason)
+            invalid_view = engine.view()
+            invalid_targets = list(self._order_channels.get(key, ()))
+        self._offer_book(invalid_targets, invalid_view)
+
+        async with self._upstream_lock:
+            async with self._lock:
+                engine = self._engines.get(key)
+                if engine is None or key not in self._order_channels:
+                    return
+                engine.begin_resync(reason)
+                resync_view = engine.view()
+                resync_targets = list(self._order_channels.get(key, ()))
+                ws = self._ws
+                generation = self._generation
+            self._offer_book(resync_targets, resync_view)
+            if ws is None:
+                return
+            if not await self._send_upstream(ws, "unsubscribe", key):
+                return
+            async with self._lock:
+                if self._ws is not ws or self._generation != generation:
+                    return
+                if key not in self._order_channels:
+                    return
+                self._order_upstream.note_unsubscribe_sent(key)
+            if not await self._send_upstream(ws, "subscribe", key):
+                return
+            async with self._lock:
+                if self._ws is not ws or self._generation != generation:
+                    return
+                if key not in self._order_channels:
+                    return
+                self._order_upstream.note_subscribe_sent(key)
+
+    async def _handle_upstream_error(self, parsed: ParsedStreamMessage) -> None:
+        message = parsed.detail or "Lighter stream error"
+        book_views: list[tuple[list[ClientSocket], OrderBookView]] = []
+        async with self._lock:
+            candle_key, book_key = _error_keys(self._book, self._order_upstream, parsed)
             targets: list[ClientSocket]
-            if key is None:
+            if candle_key is None and book_key is None:
                 logger.warning("Lighter stream error: %s", message)
                 targets = list(self._clients)
             else:
-                desired = key in self._channels
-                self._book.fail(key, desired=desired)
-                targets = list(self._channels.get(key, ())) if desired else []
-                logger.warning("Lighter subscription failed for %s: %s", key, message)
+                targets = []
+                if candle_key is not None:
+                    desired = candle_key in self._channels
+                    self._book.fail(candle_key, desired=desired)
+                    if desired:
+                        targets.extend(self._channels.get(candle_key, ()))
+                    logger.warning("Lighter subscription failed for %s: %s", candle_key, message)
+                if book_key is not None:
+                    desired = book_key in self._order_channels
+                    self._order_upstream.fail(book_key, desired=desired)
+                    engine = self._engines.get(book_key)
+                    if engine is not None and desired:
+                        engine.invalidate(message)
+                        book_views.append(
+                            (list(self._order_channels.get(book_key, ())), engine.view())
+                        )
+                    if desired:
+                        targets.extend(self._order_channels.get(book_key, ()))
+                    logger.warning("Lighter subscription failed for %s: %s", book_key, message)
         text = json.dumps({"type": "error", "message": message})
-        for client in targets:
+        for client in dict.fromkeys(targets):
             self._offer(client, text)
+        self._publish_books(book_views)
 
     async def _sync_upstream(self) -> None:
         async with self._upstream_lock:
             async with self._lock:
                 ws = self._ws
                 generation = self._generation
-                desired = set(self._channels)
-                actions = self._book.actions(desired)
+                candle_actions = self._book.actions(set(self._channels))
+                book_actions = self._order_upstream.actions(set(self._order_channels))
             if ws is None:
                 return
-            for action, key in actions:
+            for action, key in candle_actions:
                 if not await self._send_upstream(ws, action, key):
                     return
                 async with self._lock:
@@ -339,9 +510,29 @@ class LiveMarketHub:
                         self._book.note_subscribe_sent(key)
                     else:
                         self._book.note_unsubscribe_sent(key)
+            syncing: list[tuple[list[ClientSocket], OrderBookView]] = []
+            for action, book_key in book_actions:
+                if not await self._send_upstream(ws, action, book_key):
+                    return
+                async with self._lock:
+                    if self._ws is not ws or self._generation != generation:
+                        return
+                    if action == "subscribe":
+                        self._order_upstream.note_subscribe_sent(book_key)
+                        engine = self._engines.get(book_key)
+                        if engine is not None and engine.status == BookStatus.DISCONNECTED:
+                            engine.begin_sync()
+                            syncing.append(
+                                (list(self._order_channels.get(book_key, ())), engine.view())
+                            )
+                    else:
+                        self._order_upstream.note_unsubscribe_sent(book_key)
+                        if book_key not in self._order_channels:
+                            self._engines.pop(book_key, None)
+            self._publish_books(syncing)
 
-    async def _send_upstream(self, ws: Any, action: str, key: ChannelKey) -> bool:
-        channel = candle_channel(key.market_id, key.resolution)
+    async def _send_upstream(self, ws: Any, action: str, key: ChannelKey | OrderBookKey) -> bool:
+        channel = _upstream_channel(key)
         try:
             await ws.send(json.dumps({"type": action, "channel": channel}))
         except Exception:
@@ -355,6 +546,10 @@ class LiveMarketHub:
             clients.discard(client)
             if not clients:
                 del self._channels[key]
+        for book_key, clients in list(self._order_channels.items()):
+            clients.discard(client)
+            if not clients:
+                del self._order_channels[book_key]
 
     async def _drop_client(self, client: ClientSocket) -> None:
         async with self._lock:
@@ -372,10 +567,29 @@ class LiveMarketHub:
         await self._sync_upstream()
 
     async def _send_loop(self, client: ClientSocket, outbox: _Outbox) -> None:
+        sent_version = 0
         try:
             while True:
-                text = await outbox.queue.get()
-                await client.send_text(text)
+                if outbox.book_version != sent_version and outbox.book_text is not None:
+                    version = outbox.book_version
+                    text = outbox.book_text
+                    await client.send_text(text)
+                    if outbox.book_version == version:
+                        sent_version = version
+                    continue
+                if not outbox.queue.empty():
+                    try:
+                        text = outbox.queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        continue
+                    await client.send_text(text)
+                    continue
+                outbox.wake.clear()
+                if (
+                    outbox.book_version != sent_version and outbox.book_text is not None
+                ) or not outbox.queue.empty():
+                    continue
+                await outbox.wake.wait()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -403,6 +617,17 @@ class LiveMarketHub:
         if outbox is not None:
             outbox.offer(text)
 
+    def _offer_book(self, targets: list[ClientSocket], view: OrderBookView) -> None:
+        text = _book_payload(view)
+        for client in targets:
+            outbox = self._outboxes.get(client)
+            if outbox is not None:
+                outbox.offer_book(text)
+
+    def _publish_books(self, items: list[tuple[list[ClientSocket], OrderBookView]]) -> None:
+        for targets, view in items:
+            self._offer_book(targets, view)
+
     def _offer_candle(self, targets: list[ClientSocket], candles: tuple[Candle, ...]) -> None:
         for candle in candles:
             text = _candle_payload(candle)
@@ -423,6 +648,48 @@ def _default_connect(url: str) -> AbstractAsyncContextManager[Any]:
 
 def _candle_payload(candle: Candle) -> str:
     return json.dumps({"type": "candle", "candle": candle.model_dump(mode="json")})
+
+
+def _book_payload(view: OrderBookView) -> str:
+    return json.dumps({"type": "order_book", "order_book": view.model_dump(mode="json")})
+
+
+def _upstream_channel(key: ChannelKey | OrderBookKey) -> str:
+    if isinstance(key, OrderBookKey):
+        return order_book_channel(key.market_id)
+    return candle_channel(key.market_id, key.resolution)
+
+
+def _disconnected_books(
+    engines: dict[OrderBookKey, OrderBookEngine],
+    listeners: dict[OrderBookKey, set[ClientSocket]],
+) -> list[tuple[list[ClientSocket], OrderBookView]]:
+    published: list[tuple[list[ClientSocket], OrderBookView]] = []
+    for key, engine in engines.items():
+        engine.disconnect()
+        published.append((list(listeners.get(key, ())), engine.view()))
+    return published
+
+
+def _error_keys(
+    candles: UpstreamBook[ChannelKey],
+    books: UpstreamBook[OrderBookKey],
+    parsed: ParsedStreamMessage,
+) -> tuple[ChannelKey | None, OrderBookKey | None]:
+    """Attribute an exchange error without guessing between channels.
+
+    A channel named on the error selects that subscription. An error with no
+    channel selects a subscription only when exactly one subscribe on the
+    connection is still unacknowledged.
+    """
+
+    if parsed.stream == "order_book" and parsed.market_id is not None:
+        return None, OrderBookKey("lighter", parsed.market_id)
+    if parsed.market_id is not None and parsed.resolution is not None:
+        return ChannelKey("lighter", parsed.market_id, parsed.resolution), None
+    if len(candles.sent) + len(books.sent) != 1:
+        return None, None
+    return candles.sole_unacked(), books.sole_unacked()
 
 
 def with_readonly(url: str) -> str:

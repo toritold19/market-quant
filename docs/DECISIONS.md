@@ -52,6 +52,14 @@ The headline can show a last-trade price, the latest candle close, or the discov
 
 `daily_quote_token_volume` is denominated in `quote_asset_id`. There is no verified USD volume on this payload, so the initial selection never sorts those numbers across quote assets.
 
+## Order book continuity uses nonce, not offset
+
+Lighter's order book channel sends a snapshot on `subscribed/order_book`, then changed levels on `update/order_book`. A level's size is the new total, and zero removes it. `begin_nonce` must equal the previous `nonce`. `offset` belongs to the API server and is not continuous, so it is not a sequence check. When the chain breaks, the book is invalidated and the hub unsubscribes and subscribes again. The next snapshot is the first live book.
+
+## The browser receives book state, not deltas
+
+Candle fan-out can drop the oldest queued message. An order book cannot. The hub stores one latest book per browser socket. That message is a full state with a status. Levels are included only when the status is `live`, so a client that falls behind cannot keep an invalid book on screen.
+
 ## No trading surface
 
 There is no order endpoint, signer, key, or wallet client. The dependency set is the read path only.

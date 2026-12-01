@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 
 from app.core.config import Settings
 from app.market_data.hub import CLIENT_QUEUE_LIMIT, LiveMarketHub
-from app.market_data.subscriptions import ChannelKey
+from app.market_data.subscriptions import ChannelKey, OrderBookKey
 
 Predicate = Callable[[list[str]], bool]
 
@@ -169,6 +169,91 @@ def _ack(market_id: int, resolution: str = "1m", close: str = "10") -> str:
     )
 
 
+def _book_frames(
+    sent: list[str],
+    action: str,
+    market_id: int | None = None,
+) -> list[dict[str, object]]:
+    frames: list[dict[str, object]] = []
+    for raw in sent:
+        payload = json.loads(raw)
+        if not isinstance(payload, dict) or payload.get("type") != action:
+            continue
+        channel = payload.get("channel")
+        if not isinstance(channel, str) or not channel.startswith("order_book/"):
+            continue
+        if market_id is not None and channel != f"order_book/{market_id}":
+            continue
+        frames.append(payload)
+    return frames
+
+
+def _book_snapshot(
+    market_id: int,
+    nonce: int,
+    *,
+    bids: list[dict[str, str]],
+    asks: list[dict[str, str]],
+    code: int | None = 0,
+) -> str:
+    order_book: dict[str, object] = {
+        "asks": asks,
+        "bids": bids,
+        "nonce": nonce,
+        "offset": 1558300,
+    }
+    if code is not None:
+        order_book["code"] = code
+    return json.dumps(
+        {
+            "channel": f"order_book:{market_id}",
+            "offset": 1558300,
+            "order_book": order_book,
+            "type": "subscribed/order_book",
+        }
+    )
+
+
+def _book_update(
+    market_id: int,
+    *,
+    nonce: int,
+    begin_nonce: int,
+    bids: list[dict[str, str]] | None = None,
+    asks: list[dict[str, str]] | None = None,
+) -> str:
+    return json.dumps(
+        {
+            "channel": f"order_book:{market_id}",
+            "offset": 41692864,
+            "order_book": {
+                "code": 0,
+                "asks": asks or [],
+                "bids": bids or [],
+                "offset": 41692864,
+                "nonce": nonce,
+                "begin_nonce": begin_nonce,
+            },
+            "type": "update/order_book",
+        }
+    )
+
+
+def _order_books(messages: list[str]) -> list[dict[str, object]]:
+    books: list[dict[str, object]] = []
+    for message in messages:
+        payload = json.loads(message)
+        if isinstance(payload, dict) and payload.get("type") == "order_book":
+            book = payload.get("order_book")
+            if isinstance(book, dict):
+                books.append(book)
+    return books
+
+
+def _has_book_status(messages: list[str], status: str) -> bool:
+    return any(book.get("status") == status for book in _order_books(messages))
+
+
 def _update(market_id: int, close: str, resolution: str = "1m") -> str:
     return json.dumps(
         {
@@ -281,6 +366,24 @@ async def test_exchange_error_does_not_leave_the_subscription_active() -> None:
         assert hub.confirmed_channels == set()
 
 
+async def test_unscoped_error_is_not_guessed_across_candle_and_order_book() -> None:
+    connect = ScriptedConnect()
+    async with open_hub(connect) as hub:
+        socket = await _connected_socket(connect)
+        client = FakeClient()
+        await hub.attach(client)
+        await hub.subscribe(client, "lighter", 7, "1m")
+        await socket.wait_sent(
+            lambda sent: len(_frames(sent, "subscribe", 7)) == 1
+            and bool(_book_frames(sent, "subscribe"))
+        )
+        socket.push(json.dumps({"error": {"code": 400, "message": "rejected"}}))
+        await socket.wait_idle()
+        assert hub.confirmed_channels == set()
+        assert hub.failed_channels == set()
+        assert hub.failed_order_books == set()
+
+
 async def test_unscoped_error_fails_the_only_unacked_subscribe() -> None:
     connect = ScriptedConnect()
     async with open_hub(connect) as hub:
@@ -288,10 +391,13 @@ async def test_unscoped_error_fails_the_only_unacked_subscribe() -> None:
         client = FakeClient()
         await hub.attach(client)
         await hub.subscribe(client, "lighter", 7, "1m")
+        socket.push(_book_snapshot(7, 10, bids=[{"price": "1", "size": "1"}], asks=[]))
+        await client.wait_messages(lambda messages: _has_book_status(messages, "live"))
         socket.push(json.dumps({"error": {"code": 400, "message": "rejected"}}))
         await socket.wait_idle()
         assert hub.confirmed_channels == set()
         assert ChannelKey("lighter", 7, "1m") in hub.failed_channels
+        assert hub.confirmed_order_books == {OrderBookKey("lighter", 7)}
 
 
 async def test_reconnect_resubscribes_without_keeping_the_old_ack() -> None:
@@ -383,8 +489,185 @@ async def test_a_full_client_queue_drops_the_oldest_messages() -> None:
         await client.wait_messages(
             lambda messages: any("222.02" in message for message in messages)
         )
-        assert len(client.messages) <= 1 + CLIENT_QUEUE_LIMIT
-        assert not any("111.01" in message for message in client.messages)
+        books = [message for message in client.messages if _message_type(message) == "order_book"]
+        other = [message for message in client.messages if _message_type(message) != "order_book"]
+        assert len(books) <= 1
+        assert len(other) <= 1 + CLIENT_QUEUE_LIMIT
+        assert not any("111.01" in message for message in other)
+
+
+async def test_order_book_snapshot_is_delivered_separately_from_candles() -> None:
+    connect = ScriptedConnect()
+    async with open_hub(connect) as hub:
+        socket = await _connected_socket(connect)
+        client = FakeClient()
+        await hub.attach(client)
+        await hub.subscribe(client, "lighter", 0, "1m")
+        socket.push(_update_book_before_ack())
+        await socket.wait_idle()
+        assert hub.confirmed_order_books == set()
+        assert not _has_book_status(client.messages, "live")
+        socket.push(_ack(0))
+        socket.push(
+            _book_snapshot(
+                0,
+                10,
+                bids=[{"price": "100", "size": "1"}],
+                asks=[{"price": "101", "size": "2"}],
+            )
+        )
+        await client.wait_messages(lambda messages: _has_book_status(messages, "live"))
+        await client.wait_messages(
+            lambda messages: any(_message_type(message) == "candle" for message in messages)
+        )
+        live = _order_books(client.messages)[-1]
+        assert live["status"] == "live"
+        assert live["best_bid"] == "100"
+        assert live["best_ask"] == "101"
+        kinds = {_message_type(message) for message in client.messages}
+        assert "candle" in kinds
+        assert "order_book" in kinds
+        assert hub.confirmed_channels == {ChannelKey("lighter", 0, "1m")}
+        assert hub.confirmed_order_books == {OrderBookKey("lighter", 0)}
+
+
+async def test_invalid_book_is_not_published_live_and_resyncs_from_a_snapshot() -> None:
+    connect = ScriptedConnect()
+    async with open_hub(connect) as hub:
+        socket = await _connected_socket(connect)
+        client = FakeClient()
+        await hub.attach(client)
+        await hub.subscribe(client, "lighter", 0, "1m")
+        socket.push(
+            _book_snapshot(
+                0,
+                10,
+                bids=[{"price": "100", "size": "1"}],
+                asks=[{"price": "101", "size": "2"}],
+            )
+        )
+        await client.wait_messages(lambda messages: _has_book_status(messages, "live"))
+        before = len(client.messages)
+        socket.push(_book_update(0, nonce=14, begin_nonce=12))
+        await socket.wait_sent(lambda sent: len(_book_frames(sent, "subscribe", 0)) >= 2)
+
+        def invalidated(messages: list[str]) -> bool:
+            later = _order_books(messages[before:])
+            return bool(later) and all(book.get("status") != "live" for book in later)
+
+        await client.wait_messages(invalidated)
+        assert _book_frames(socket.sent, "unsubscribe", 0)
+        gap = _order_books(client.messages[before:])[-1]
+        assert gap["status"] in {"invalid", "resyncing"}
+        assert gap["bids"] == []
+        assert gap["asks"] == []
+        socket.push(
+            _book_snapshot(
+                0,
+                20,
+                bids=[{"price": "90", "size": "3"}],
+                asks=[{"price": "91", "size": "4"}],
+            )
+        )
+        await client.wait_messages(lambda messages: _order_books(messages)[-1].get("nonce") == 20)
+        restored = _order_books(client.messages)[-1]
+        assert restored["status"] == "live"
+        assert restored["best_bid"] == "90"
+
+
+async def test_disconnect_and_instrument_change_do_not_keep_a_live_book() -> None:
+    connect = ScriptedConnect()
+    async with open_hub(connect) as hub:
+        socket = await _connected_socket(connect)
+        first = FakeClient()
+        second = FakeClient()
+        await hub.attach(first)
+        await hub.attach(second)
+        await hub.subscribe(first, "lighter", 1, "1m")
+        await hub.subscribe(second, "lighter", 1, "1m")
+        await socket.wait_sent(lambda sent: len(_book_frames(sent, "subscribe", 1)) == 1)
+        socket.push(
+            _book_snapshot(
+                1,
+                5,
+                bids=[{"price": "10", "size": "1"}],
+                asks=[{"price": "11", "size": "1"}],
+            )
+        )
+        await first.wait_messages(lambda messages: _has_book_status(messages, "live"))
+        await second.wait_messages(lambda messages: _has_book_status(messages, "live"))
+        await hub.subscribe(first, "lighter", 2, "5m")
+        await first.wait_messages(
+            lambda messages: _order_books(messages)[-1].get("market_id") == 2
+            and _order_books(messages)[-1].get("status") != "live"
+        )
+        switched = _order_books(first.messages)[-1]
+        assert switched["bids"] == []
+        socket.push(_book_update(1, nonce=6, begin_nonce=5, bids=[{"price": "10", "size": "4"}]))
+        await second.wait_messages(
+            lambda messages: _order_books(messages)[-1].get("best_bid") == "10"
+            and _order_books(messages)[-1].get("bids") == [
+                {"price": "10", "size": "4", "cumulative": "4"}
+            ]
+        )
+        assert _order_books(first.messages)[-1]["market_id"] == 2
+        socket.disconnect()
+        nxt = await asyncio.wait_for(connect.sockets.get(), 1)
+        await nxt.wait_sent(lambda sent: bool(_book_frames(sent, "subscribe", 1)))
+        await second.wait_messages(
+            lambda messages: _order_books(messages)[-1].get("status") != "live"
+        )
+        nxt.push(_book_update(1, nonce=7, begin_nonce=6, bids=[{"price": "10", "size": "9"}]))
+        await nxt.wait_idle()
+        assert _order_books(second.messages)[-1]["status"] != "live"
+        nxt.push(
+            _book_snapshot(
+                1,
+                30,
+                bids=[{"price": "12", "size": "1"}],
+                asks=[{"price": "13", "size": "1"}],
+            )
+        )
+        await second.wait_messages(lambda messages: _order_books(messages)[-1].get("nonce") == 30)
+        assert _order_books(second.messages)[-1]["status"] == "live"
+        assert _order_books(first.messages)[-1]["market_id"] == 2
+
+
+async def test_a_slow_client_keeps_only_the_latest_order_book() -> None:
+    connect = ScriptedConnect()
+    async with open_hub(connect) as hub:
+        socket = await _connected_socket(connect)
+        client = FakeClient()
+        client.gate.clear()
+        await hub.attach(client)
+        await hub.subscribe(client, "lighter", 0, "1m")
+        socket.push(
+            _book_snapshot(
+                0,
+                10,
+                bids=[{"price": "100", "size": "1"}],
+                asks=[{"price": "101", "size": "1"}],
+            )
+        )
+        socket.push(_book_update(0, nonce=11, begin_nonce=10, bids=[{"price": "100", "size": "2"}]))
+        socket.push(_book_update(0, nonce=15, begin_nonce=13))
+        await socket.wait_sent(lambda sent: len(_book_frames(sent, "subscribe", 0)) >= 2)
+        client.gate.set()
+        await client.wait_messages(
+            lambda messages: bool(_order_books(messages))
+            and _order_books(messages)[-1].get("status") == "resyncing"
+        )
+        books = _order_books(client.messages)
+        assert books
+        assert all(book["status"] != "live" for book in books)
+        assert books[-1]["status"] == "resyncing"
+        assert books[-1]["bids"] == []
+        assert books[-1]["asks"] == []
+        assert len(books) < 4
+
+
+def _update_book_before_ack() -> str:
+    return _book_update(0, nonce=11, begin_nonce=10)
 
 
 def _message_type(message: str) -> object:

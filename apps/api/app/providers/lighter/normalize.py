@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.decimals import DecimalJson, parse_decimal
 from app.domain.models import Candle, Instrument
+from app.domain.order_book import BookLevel, IncomingOrderBook
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +120,89 @@ def _instrument_from_book(item: dict[str, Any], *, exchange: str) -> Instrument 
         daily_price_change=_as_decimal(item.get("daily_price_change")),
         hidden=hidden,
     )
+
+
+def order_book_from_wire(order_book: object) -> IncomingOrderBook:
+    """Map one Lighter ``order_book`` object onto the domain update.
+
+    Price and size stay decimal strings on the wire. A size of zero is kept
+    so the engine can remove that level. Continuity uses ``nonce`` and
+    ``begin_nonce``. ``offset`` is not read.
+    """
+
+    if not isinstance(order_book, dict):
+        return _book_problem("order book payload is missing")
+    code, code_problem = _optional_int(order_book, "code")
+    if code_problem is not None:
+        return _book_problem(code_problem)
+    nonce, nonce_problem = _optional_nonce(order_book, "nonce")
+    if nonce_problem is not None:
+        return _book_problem(nonce_problem)
+    begin_nonce, begin_problem = _optional_nonce(order_book, "begin_nonce")
+    if begin_problem is not None:
+        return _book_problem(begin_problem)
+    bids, bid_problem = _wire_levels(order_book.get("bids"), side="bids")
+    if bid_problem is not None:
+        return _book_problem(bid_problem)
+    asks, ask_problem = _wire_levels(order_book.get("asks"), side="asks")
+    if ask_problem is not None:
+        return _book_problem(ask_problem)
+    return IncomingOrderBook(
+        nonce=nonce,
+        begin_nonce=begin_nonce,
+        code=code,
+        bids=tuple(bids),
+        asks=tuple(asks),
+    )
+
+
+def _book_problem(problem: str) -> IncomingOrderBook:
+    return IncomingOrderBook(problem=problem)
+
+
+def _wire_levels(raw: object, *, side: str) -> tuple[list[BookLevel], str | None]:
+    if raw is None:
+        return [], None
+    if not isinstance(raw, list):
+        return [], f"order book {side} are not a list"
+    levels: list[BookLevel] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return [], f"order book {side} level is not an object"
+        try:
+            price = parse_decimal(item.get("price"))
+            size = parse_decimal(item.get("size"))
+        except ValueError:
+            return [], f"order book {side} level is invalid"
+        if not price.is_finite() or not size.is_finite():
+            return [], f"order book {side} level is invalid"
+        levels.append(BookLevel(price=price, size=size))
+    return levels, None
+
+
+def _optional_int(payload: dict[str, Any], key: str) -> tuple[int | None, str | None]:
+    if key not in payload or payload.get(key) is None:
+        return None, None
+    parsed = _as_int(payload.get(key))
+    if parsed is None:
+        return None, f"invalid {key}"
+    return parsed, None
+
+
+def _optional_nonce(payload: dict[str, Any], key: str) -> tuple[int | None, str | None]:
+    if key not in payload or payload.get(key) is None:
+        return None, None
+    parsed = _as_nonce(payload.get(key))
+    if parsed is None:
+        return None, f"invalid {key}"
+    return parsed, None
+
+
+def _as_nonce(value: object) -> int | None:
+    parsed = _as_int(value)
+    if parsed is None or parsed < 0:
+        return None
+    return parsed
 
 
 def _as_int(value: object) -> int | None:

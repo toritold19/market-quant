@@ -1,6 +1,6 @@
 # Market Intelligence
 
-Read-only market console. The API discovers instruments from Lighter, serves normalized candles, and forwards the public candle stream. The browser charts that stream with TradingView Lightweight Charts and never calls the exchange itself.
+Read-only market console. The API discovers instruments from Lighter, serves normalized candles, and forwards the public candle stream and the selected instrument's order book. The browser charts candles with TradingView Lightweight Charts and never calls the exchange itself.
 
 The first screen lets you pick the exchange, one instrument, and a timeframe. The default instrument is the most active market inside the quote asset shared by the largest group of markets. Quote volumes denominated in different assets are not compared.
 
