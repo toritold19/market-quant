@@ -895,8 +895,8 @@ async def test_flow_windows_follow_the_selected_candle_period() -> None:
         assert widened["delta"]["cvd"] == "3"
         assert widened["large_trades"]["window_ms"] == 300_000
         assert widened["liquidity"]["window_ms"] == 300_000
-        assert widened["sweeps"]["window_ms"] == 1_000
-        assert widened["absorption"]["window_ms"] == 5_000
+        assert widened["sweeps"]["window_ms"] == 300_000
+        assert widened["absorption"]["window_ms"] == 300_000
         await hub.subscribe(minute, "lighter", 2, "5m")
         await minute.wait_messages(
             lambda messages: _flows(messages)[-1].get("market_id") == 2

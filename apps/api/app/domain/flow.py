@@ -255,9 +255,9 @@ class MarketFlowState:
         """Read the flow.
 
         ``period_ms`` is the selected candle period. Volume, the large-trade
-        lookback, the liquidity context, and delta then use that one period.
-        Sweeps and absorption stay short detectors, capped so they cannot
-        extend past it. Omitting the period keeps the configured windows.
+        lookback, the liquidity context, delta, sweeps, and absorption then
+        use that one period. Sweep and absorption rules still decide what
+        counts inside it. Omitting the period keeps the configured windows.
         """
 
         return _compute(self.trades, tuple(self._samples), book, now_ms, self.config, period_ms)
@@ -514,17 +514,17 @@ def _sweeps(
     feed: MetricStatus,
     period_ms: int | None,
 ) -> Sweeps:
-    detector_ms = _inside(config.sweep_window_ms, period_ms)
-    lookback_ms = _inside(config.sweep_lookback_ms, period_ms)
+    window_ms = period_ms if period_ms is not None else config.sweep_window_ms
+    lookback_ms = period_ms if period_ms is not None else config.sweep_lookback_ms
     start_ms = now_ms - lookback_ms
     status = _window_status(engine, feed, start_ms, now_ms)
     if status not in _SHOW_NUMBERS:
-        return Sweeps(status=status, window_ms=detector_ms)
+        return Sweeps(status=status, window_ms=window_ms)
     selected = _in_window(trades, start_ms, now_ms)
     if selected and all(trade.aggressor_side == AggressorSide.UNKNOWN for trade in selected):
-        return Sweeps(status="unavailable", window_ms=detector_ms)
-    events = _sweep_events(selected, samples, detector_ms)
-    return Sweeps(status=status, window_ms=detector_ms, events=events)
+        return Sweeps(status="unavailable", window_ms=window_ms)
+    events = _sweep_events(selected, samples, window_ms)
+    return Sweeps(status=status, window_ms=window_ms, events=events)
 
 
 def _sweep_events(
@@ -687,7 +687,7 @@ def _absorption(
     feed: MetricStatus,
     period_ms: int | None,
 ) -> Absorption:
-    window_ms = _inside(config.absorption_window_ms, period_ms)
+    window_ms = period_ms if period_ms is not None else config.absorption_window_ms
     start_ms = now_ms - window_ms
     status = _window_status(engine, feed, start_ms, now_ms)
     if status not in _SHOW_NUMBERS:
@@ -900,14 +900,6 @@ def _delta(
             "known_side_percent": percent,
         }
     )
-
-
-def _inside(window_ms: int, period_ms: int | None) -> int:
-    """Keep a short detector from extending past the selected period."""
-
-    if period_ms is None:
-        return window_ms
-    return min(window_ms, period_ms)
 
 
 def _quantity(trades: Sequence[Trade], side: AggressorSide) -> Decimal:

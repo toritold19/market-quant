@@ -468,8 +468,10 @@ def test_the_selected_period_is_the_only_aligned_window() -> None:
     assert minute.delta.cvd == five.delta.cvd == Decimal("11")
     assert minute.large_trades.window_ms == 60_000
     assert minute.liquidity.window_ms == 60_000
-    assert minute.sweeps.window_ms == 1_000
-    assert minute.absorption.window_ms == 5_000
+    assert minute.sweeps.window_ms == 60_000
+    assert minute.absorption.window_ms == 60_000
+    assert five.sweeps.window_ms == 300_000
+    assert five.absorption.window_ms == 300_000
     other = MarketFlowState("lighter", 1, _config())
     other.trades.confirm(NOW)
     assert other.view(None, NOW, 60_000).volume.windows[0].base_quantity == Decimal(0)
@@ -494,6 +496,32 @@ def test_large_trade_lookback_follows_the_period_and_liquidity_is_not_averaged()
     state.note_book(current, NOW - 10)
     depth = state.view(current, NOW, 60_000).liquidity.ranges[0].ask_depth
     assert depth == Decimal("2")
+
+
+def test_sweeps_and_absorption_follow_the_selected_period() -> None:
+    spaced = _state(
+        _trade("1", price="100", timestamp_ms=NOW - 3_000, taker="order-a"),
+        _trade("2", price="101", timestamp_ms=NOW - 1_000, taker="order-a"),
+    )
+    selected = spaced.view(None, NOW, 60_000)
+    assert selected.sweeps.window_ms == 60_000
+    assert [event.trade_ids for event in selected.sweeps.events] == [["1", "2"]]
+    assert selected.sweeps.events[0].kind == "confirmed"
+    assert spaced.view(None, NOW).sweeps.events == []
+    outside = _state(
+        _trade("1", price="100", timestamp_ms=NOW - 90_000, taker="order-a"),
+        _trade("2", price="101", timestamp_ms=NOW - 1_000, taker="order-a"),
+    ).view(None, NOW, 60_000)
+    assert outside.sweeps.window_ms == 60_000
+    assert outside.sweeps.events == []
+
+    absorbed = _state(*_buys())
+    absorbed.note_book(_book(bid="100", ask="100.02", ask_size="10"), NOW - 450)
+    absorbed.note_book(_book(bid="100", ask="100.02", ask_size="7"), NOW - 50)
+    reading = absorbed.view(None, NOW, 60_000).absorption
+    assert reading.window_ms == 60_000
+    assert reading.events[0].kind == "confirmed"
+    assert absorbed.view(None, NOW, 100).absorption.events == []
 
 
 def test_book_sample_without_a_timestamp_is_not_stored() -> None:

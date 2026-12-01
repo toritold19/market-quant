@@ -62,7 +62,7 @@ Depth, ratio, and imbalance are computed only while the order book status is `li
 
 ## Sweeps and absorption are labeled by their evidence
 
-A confirmed sweep is two or more prints that share a taker order id, a known side, and more than one price, inside the short detector window. A heuristic sweep is the same shape without that shared id. A single price, or a book move with one print, is not a sweep. Absorption is a candidate when known-side quantity is mostly one way and the price range stays inside the configured limit. It is confirmed only when timestamped live book samples show the opposing resting size decrease by no more than the executed quantity. If the book was observed and did not decrease, there is no candidate. If the drop is larger than the executed size, or the book was not time-aligned, the candidate stays potential. Both detectors stay inside the selected candle period and do not expand to it. Neither reading is a buy or sell signal.
+A confirmed sweep is two or more prints that share a taker order id, a known side, and more than one price, inside the selected candle period. A heuristic sweep is the same shape without that shared id. A single price, or a book move with one print, is not a sweep. Absorption is a candidate when known-side quantity in that same period is mostly one way and the price range stays inside the configured limit. It is confirmed only when timestamped live book samples show the opposing resting size decrease by no more than the executed quantity. If the book was observed and did not decrease, there is no candidate. If the drop is larger than the executed size, or the book was not time-aligned, the candidate stays potential. Neither reading is a buy or sell signal.
 
 ## Delta skips unknown sides
 

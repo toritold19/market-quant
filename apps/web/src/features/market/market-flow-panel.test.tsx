@@ -57,8 +57,8 @@ function flow(status: MetricStatus, quantity: string | null): MarketFlow {
         { range: "0.001", bid_depth: "4", ask_depth: "2", ratio: "2", imbalance: "0.333" },
       ],
     },
-    sweeps: { status, window_ms: 1_000, events: [] },
-    absorption: { status: "unavailable", window_ms: 5_000, events: [] },
+    sweeps: { status, window_ms: 60_000, events: [] },
+    absorption: { status: "unavailable", window_ms: 60_000, events: [] },
     delta: {
       status,
       cvd_status: status,
@@ -93,8 +93,10 @@ describe("market flow panel", () => {
     expect(screen.getByRole("article", { name: "Grandes operaciones" })).toHaveTextContent("1m");
     expect(screen.getByRole("article", { name: "Liquidez esperando" })).toHaveTextContent("1m");
     expect(screen.getByRole("article", { name: "Delta / CVD" })).toHaveTextContent("1m");
-    expect(screen.getByRole("article", { name: "Barridos" })).toHaveTextContent("1 s");
-    expect(screen.getByRole("article", { name: "Absorción" })).toHaveTextContent("5 s");
+    expect(screen.getByRole("article", { name: "Barridos" })).toHaveTextContent("1m");
+    expect(screen.getByRole("article", { name: "Absorción" })).toHaveTextContent("1m");
+    expect(screen.getByRole("article", { name: "Barridos" })).not.toHaveTextContent("1 s");
+    expect(screen.getByRole("article", { name: "Absorción" })).not.toHaveTextContent("5 s");
     expect(volume).not.toHaveTextContent("5m");
     expect(screen.getByRole("img", { name: "Cantidad base por tramo" })).toBeInTheDocument();
     expect(

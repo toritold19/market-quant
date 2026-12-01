@@ -180,7 +180,7 @@ function SweepCard({ flow }: { flow: MarketFlow | null }) {
       title="Barridos"
       status={status}
       hint={HINTS.sweeps}
-      windowLabel={reading ? formatWindow(reading.window_ms) : "periodo —"}
+      windowLabel={reading ? formatPeriod(reading.window_ms) : "periodo —"}
       value={latest ? latest.quantity : null}
       valueClass={latest ? sideClass(latest.side) : undefined}
       detail={latest ? sweepDetail(latest) : emptyLabel(status)}
@@ -208,7 +208,7 @@ function AbsorptionCard({ flow }: { flow: MarketFlow | null }) {
       title="Absorción"
       status={status}
       hint={HINTS.absorption}
-      windowLabel={reading ? formatWindow(reading.window_ms) : "periodo —"}
+      windowLabel={reading ? formatPeriod(reading.window_ms) : "periodo —"}
       value={latest ? latest.aggressive_quantity : null}
       valueClass={latest ? sideClass(latest.aggressive_side) : undefined}
       detail={latest ? absorptionDetail(latest) : emptyLabel(status)}
