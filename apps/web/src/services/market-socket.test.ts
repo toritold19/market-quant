@@ -173,6 +173,59 @@ describe("market socket", () => {
     socket.close();
   });
 
+  it("delivers a market flow and rejects an incomplete one", () => {
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    const flows: number[] = [];
+    const errors: string[] = [];
+    openMarketSocket({
+      onStatus: () => {},
+      onCandle: () => {},
+      onMarketFlow: (flow) => flows.push(flow.market_id),
+      onResync: () => {},
+      onError: (message) => errors.push(message),
+    });
+    const current = FakeWebSocket.instances[0];
+    current?.receive(
+      JSON.stringify({
+        type: "market_flow",
+        flow: {
+          exchange: "lighter",
+          market_id: 4,
+          instrument: "ETH",
+          last_trade_price: "10",
+          feed_status: "live",
+          volume: { status: "live", windows: [] },
+          large_trades: { status: "live" },
+          liquidity: { status: "live" },
+          sweeps: { status: "live" },
+          absorption: { status: "unavailable" },
+          delta: { status: "live", cvd_status: "live" },
+        },
+      }),
+    );
+    current?.receive(JSON.stringify({ type: "market_flow", flow: { market_id: 4 } }));
+    expect(flows).toEqual([4]);
+    expect(errors).toEqual(["The market service sent a market flow reading that is incomplete"]);
+  });
+
+  it("reports a candle subscription only from the subscribed message", () => {
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    const channels: string[] = [];
+    openMarketSocket({
+      onStatus: () => {},
+      onCandle: () => {},
+      onSubscribed: (channel) => channels.push(`${channel.exchange}:${channel.marketId}:${channel.resolution}`),
+      onResync: () => {},
+      onError: () => {},
+    });
+    const current = FakeWebSocket.instances[0];
+    current?.receive(
+      JSON.stringify({ type: "subscribed", exchange: "lighter", market_id: 1, resolution: "1m" }),
+    );
+    current?.receive(JSON.stringify({ type: "subscribed", exchange: "lighter" }));
+    expect(channels).toEqual(["lighter:1:1m"]);
+  });
+
   it("ignores messages after close and does not reconnect a closed socket", () => {
     vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeWebSocket);

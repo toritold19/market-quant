@@ -54,7 +54,7 @@ Responses use a colon channel, for example `candle:0:1m`, with `type` `subscribe
 
 The hub keeps four states for each channel on the current connection: desired (a browser still wants it), sent (the subscribe frame was written), confirmed (the acknowledgement arrived), and pending unsubscribe (the unsubscribe frame was written). The docs do not define an unsubscribe acknowledgement, so a channel is not confirmed after that write. Disconnect clears sent, confirmed, pending, and failed state. The next connection subscribes again and waits for a new acknowledgement.
 
-An error that includes a candle channel, in either `candle:1:1m` or `candle/1/1m` form, fails that channel. An error with no channel fails the subscription only when exactly one subscribe is still unacknowledged. A failed channel is not confirmed. It is not retried on that connection until the browser subscribes to it again.
+An error that includes a candle channel, in either `candle:1:1m` or `candle/1/1m` form, fails that channel. An error that names `order_book` or `trade`, with a colon or a slash, fails that channel. An error with no channel fails a subscription only when exactly one subscribe across the candle, book, and trade channels is still unacknowledged. A failed channel is not confirmed. It is not retried on that connection until the browser subscribes to it again.
 
 Unsubscribe uses the same channel string and `"type": "unsubscribe"`, matching the documented order-book control message.
 
@@ -74,16 +74,45 @@ Continuity uses `nonce`. An update is applied only when its `begin_nonce` equals
 
 The service sends the browser a full order book state (`type: "order_book"`), not Lighter deltas. Levels are included only while the state is `live`.
 
+## Live trades
+
+Subscribe:
+
+```json
+{"type": "subscribe", "channel": "trade/{market_id}"}
+```
+
+The documented envelope uses `subscribed/<channel>` as the acknowledgement. The published trade example is `type: "update/trade"` with a `trades` array. This service accepts both `subscribed/trade` and `update/trade`. Because prints are additive, the first well-formed `update/trade` after the subscribe frame was written also confirms the channel. A frame whose `trades` field is not a list does not confirm it and does not invalidate the feed. Response channels use a colon, for example `trade:0`.
+
+Fields taken from the trade object when they are present and valid:
+
+| Field | Use |
+| --- | --- |
+| `trade_id_str`, else `trade_id` | Print identity. A missing id drops the print |
+| `timestamp` | Unix milliseconds, as the schema comment labels it. A seconds-sized value is dropped, not scaled |
+| `size` | Base quantity. Must be finite and greater than zero |
+| `price` | Must be finite and greater than zero |
+| `usd_amount` | Stored as USD notional only when it parses as a finite amount of zero or more. Price times size is not a substitute |
+| `is_maker_ask` | Boolean only. `false` is an aggressive buy and the taker id is `bid_id`. `true` is an aggressive sell and the taker id is `ask_id`. Any other value, including the string `"true"`, leaves the side unknown |
+| `market_id` | When present, must match the channel. A mismatch drops the print |
+| `market_symbol` | Instrument label when it is a non-empty string |
+| `type` | Kept as the print type when it is a string (`trade`, `liquidation`, `deleverage`, `market-settlement` in the docs) |
+
+`liquidation_trades` on the same envelope is parsed with the same rules. A trade id that appears in both arrays is kept once. The envelope `nonce` is not used as a sequence. The docs do not say it is continuous the way `begin_nonce` is for the book.
+
+`docs.lighter.xyz` names `is_maker_ask` and does not define it in prose. The mapping above is `false` = aggressive buy and `true` = aggressive sell. It is not inferred from the print's price.
+
+The service sends the browser a market-flow snapshot (`type: "market_flow"`). Volume, the large-trade lookback, the liquidity label, delta, sweeps, and absorption all use the selected candle period (`1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `12h`, or `1d`), one period at a time. A USD total is included only when every print in that period had `usd_amount`. Liquidity numbers come only from a book whose status is `live`.
+
 ## Channels identified and not subscribed
 
-These public channels are documented and are not used by this milestone:
+This public channel is documented and is not used:
 
 | Subscribe channel | Purpose |
 | --- | --- |
-| `trade/{market_id}` | Trade updates |
 | `market_stats/all` | Mark, index, funding, and 24h stats |
 
-The chart uses the candle channel. Its close updates as trades occur, and this service keeps that value as candle close rather than a last-trade print. Volume on the histogram is base size (`v`).
+The chart uses the candle channel. Its close updates as trades occur, and this service keeps that value as candle close rather than a last-trade print. Volume on the histogram is base size (`v`). Executed volume on the market-flow panel is the trade `size` sum, not the candle histogram.
 
 ## Rate limits and connections
 
@@ -103,10 +132,10 @@ This process keeps one upstream socket. Instrument metadata is cached for 60 sec
 | GET | `/api/exchanges` | Providers and their resolutions |
 | GET | `/api/instruments` | Discovered instruments. Lookup is `(exchange, market_id)` |
 | GET | `/api/candles` | Normalized candle history |
-| WS | `/ws` | `subscribe` / `unsubscribe`, then `status`, `subscribed`, `candle`, `order_book`, and `error` messages |
+| WS | `/ws` | `subscribe` / `unsubscribe`, then `status`, `subscribed`, `candle`, `order_book`, `market_flow`, and `error` messages |
 
-`subscribed` is sent to the browser only after the upstream `subscribed/candle` acknowledgement. A candle for a channel that is not confirmed is not forwarded. `order_book` is a separate message. It is not a candle. Its `status` is `syncing`, `live`, `invalid`, `resyncing`, or `disconnected`, and levels are omitted unless the status is `live`.
+`subscribed` is sent to the browser only after the upstream `subscribed/candle` acknowledgement. A candle for a channel that is not confirmed is not forwarded. `order_book` is a separate message. It is not a candle. Its `status` is `syncing`, `live`, `invalid`, `resyncing`, or `disconnected`, and levels are omitted unless the status is `live`. `market_flow` is a separate message. It carries executed volume, large trades, resting liquidity, sweeps, absorption, and delta. Each of those has its own status: `live`, `stale`, `unavailable`, `initializing`, or `invalid`.
 
-Each browser socket has its own sender and a queue of 32 messages for candles, status, and errors. A full queue drops the oldest of those messages. Order book state is not placed on that queue. The socket keeps only the latest full book, so a slow client cannot drop an invalidation or keep showing an older book as live.
+Each browser socket has its own sender and a queue of 32 messages for candles, status, and errors. A full queue drops the oldest of those messages. Order book state and market flow are not placed on that queue. The socket keeps only the latest full book and the latest flow, so a slow client cannot drop an invalidation or keep showing an older book as live.
 
 `daily_price_change` is a Lighter double without a documented unit. Samples on active markets match percentage points, and the console prints it as a 24h percent.

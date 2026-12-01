@@ -12,10 +12,10 @@ Browser  --HTTP/WS-->  FastAPI  --REST/WS-->  Lighter public API
 
 ## Boundaries
 
-- `app/domain` holds the normalized instrument, candle, and order book models. Prices and quantities are `Decimal` values and are serialized as strings.
+- `app/domain` holds the normalized instrument, candle, order book, trade, and market-flow models. Prices and quantities are `Decimal` values and are serialized as strings. Parsing of Lighter payloads stays in the provider. Flow metrics read the trade engine and a live book view. They do not parse exchange messages.
 - `app/providers/lighter` is the only code that knows Lighter URLs, field names, and channel names.
 - `app/instruments` caches discovery and filters it. The active instrument is chosen in the browser from that list.
-- `app/market_data` loads candle history and fans one Lighter stream out to browser sockets. The order book engine for each selected market lives here, beside the candle hub.
+- `app/market_data` loads candle history and fans one Lighter stream out to browser sockets. The order book engine and the market-flow state for each selected market live here, beside the candle hub.
 - `apps/web` renders the console. Lightweight Charts is the only chart implementation, and it never sees a Lighter payload.
 
 A future exchange is a new provider plus a registry entry. The history service, the browser protocol, and the chart stay as they are.
@@ -24,7 +24,7 @@ A future exchange is a new provider plus a registry entry. The history service, 
 
 The API can serve any discovered market. Instruments are keyed by exchange and market id, so a market id from another provider cannot collide with a Lighter id. Each browser socket subscribes to one market and one resolution. The console keeps a single selection. The upstream socket subscribes only to channels that still have listeners and resubscribes after a disconnect.
 
-An upstream candle channel is confirmed only after Lighter sends `subscribed/candle`. `update/candle` does not confirm a subscription. The order book channel is confirmed only after `subscribed/order_book`. `update/order_book` does not confirm it. The browser `subscribed` message is the candle acknowledgement. The order book is a separate `order_book` message. A failed subscription is removed from the confirmed set.
+An upstream candle channel is confirmed only after Lighter sends `subscribed/candle`. `update/candle` does not confirm a subscription. The order book channel is confirmed only after `subscribed/order_book`. `update/order_book` does not confirm it. The trade channel is confirmed by `subscribed/trade` or by the first well-formed `update/trade` after the subscribe frame was written. That second path is a choice for this additive channel: the published trade example is `update/trade`, and prints are deduplicated by id. A failed subscription is removed from the confirmed set. The browser `subscribed` message is the candle acknowledgement. The order book and the market flow are separate messages.
 
 ## Time and precision
 
@@ -34,7 +34,7 @@ JSON numbers from Lighter are parsed with `parse_float=Decimal`, so a value such
 
 ## Prices
 
-`last_trade_price` is a trade price. Candle `close` is not one, and the candle stream never copies `close` into `last_trade_price`. The headline prefers a live last-trade price. This service does not subscribe to the trade channel, so that value stays unset. The latest candle close is the fallback. The discovery snapshot is used only before either live value exists, and the label says which source is on screen.
+`last_trade_price` is the price of an executed trade, the print with the greatest timestamp on the trade channel. Candle `close` is not copied into it. The headline uses that trade price while the trade feed is live or stale, then the latest candle close, then the discovery snapshot. The label says which source is on screen. A stale trade price is labeled stale. An invalid or initializing feed hides the trade price. Changing the timeframe does not reset the trade engine. Changing the instrument drops that market's flow when no browser is still listening.
 
 ## Live updates
 
@@ -42,6 +42,6 @@ Historical candles are loaded with `setData`. A live candle calls `series.update
 
 After the browser socket reconnects, or the upstream feed moves from `reconnecting` to `connected`, the console reloads history and replaces the series so a gap is filled without duplicating bars. Messages for the previous selection are ignored.
 
-Each browser socket has its own send queue, capped at 32 messages, for candles and status. A full queue drops the oldest of those messages. Order book updates replace a single latest-state slot instead, because dropping a delta would leave the browser on a book that is no longer valid. One slow browser cannot delay the others. Disconnect cancels that socket's sender.
+Each browser socket has its own send queue, capped at 32 messages, for candles and status. A full queue drops the oldest of those messages. Order book updates replace a single latest-state slot instead, because dropping a delta would leave the browser on a book that is no longer valid. Market flow uses a second latest-state slot for the same reason: a slow client must not drop an invalidation or queue an unbounded history of readings. One slow browser cannot delay the others. Disconnect cancels that socket's sender.
 
 The order book is live only after a snapshot, and only while each update's `begin_nonce` matches the previous `nonce`. A gap, a duplicate, or an out-of-order update clears the book and asks Lighter for a new snapshot. The browser is not told that book is live in between.

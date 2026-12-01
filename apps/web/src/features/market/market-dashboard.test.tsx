@@ -1,5 +1,5 @@
 import { StrictMode, useImperativeHandle, type Ref } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CandleChartHandle } from "@/features/chart/candle-chart";
@@ -108,6 +108,7 @@ function candle(resolution: string, openTimeMs: number, close: string): Candle {
 
 describe("market dashboard races", () => {
   afterEach(() => {
+    cleanup();
     chartEvents.length = 0;
     vi.unstubAllGlobals();
     FakeWebSocket.latest = null;
@@ -198,7 +199,107 @@ describe("market dashboard races", () => {
     expect(screen.queryByText("Loading candles")).not.toBeInTheDocument();
     expect(chartEvents.filter((event) => event.type === "set").at(-1)?.times).toEqual([60]);
   });
+
+  it("shows a live trade price and drops a flow for another instrument", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    Element.prototype.scrollIntoView = () => {};
+    const waiting = new Map<string, Array<(candles: Candle[]) => void>>();
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.stubGlobal("fetch", (input: string) => {
+      const path = String(input);
+      if (path.startsWith("/api/exchanges")) {
+        return json([{ id: "lighter", name: "Lighter", resolutions: ["1m", "5m"] }]);
+      }
+      if (path.startsWith("/api/instruments")) {
+        return json([
+          instrument(),
+          { ...instrument(), symbol: "BTC", market_id: 2, daily_quote_volume: "1" },
+        ]);
+      }
+      if (path.startsWith("/api/candles")) {
+        return new Promise((resolve) => {
+          const pending = waiting.get("1:1m") ?? [];
+          pending.push((candles) => resolve(jsonBody(candles)));
+          waiting.set("1:1m", pending);
+        });
+      }
+      return json([]);
+    });
+
+    render(<MarketDashboard />);
+    await waitFor(() => expect(waiting.get("1:1m")?.length).toBe(1));
+    waiting.get("1:1m")?.[0]?.([candle("1m", 60_000, "4")]);
+    await waitFor(() => expect(screen.getByText("Candle close")).toBeInTheDocument());
+
+    FakeWebSocket.latest?.open();
+    FakeWebSocket.latest?.receive(JSON.stringify({ type: "market_flow", flow: dashboardFlow(1, "15") }));
+    await waitFor(() => expect(screen.getByText("Last trade")).toBeInTheDocument());
+    expect(screen.getByRole("article", { name: "Volumen" })).toHaveTextContent("3.5");
+    expect(screen.queryByText("Candle close")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "5m" }));
+    expect(screen.getByRole("article", { name: "Volumen" })).toHaveTextContent("3.5");
+    expect(screen.getByText("Last trade")).toBeInTheDocument();
+
+    FakeWebSocket.latest?.receive(
+      JSON.stringify({ type: "market_flow", flow: dashboardFlow(9, "99", "8.25") }),
+    );
+    expect(screen.getByRole("article", { name: "Volumen" })).toHaveTextContent("3.5");
+    expect(screen.getByRole("article", { name: "Volumen" })).not.toHaveTextContent("8.25");
+    expect(screen.queryByText("99.00")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Instrument" }));
+    await user.click(screen.getByText("BTC"));
+    await waitFor(() =>
+      expect(screen.getByRole("article", { name: "Volumen" })).not.toHaveTextContent("3.5"),
+    );
+    expect(screen.getByRole("article", { name: "Volumen" })).toHaveAttribute("data-status", "initializing");
+
+    FakeWebSocket.latest?.receive(
+      JSON.stringify({ type: "market_flow", flow: dashboardFlow(2, "20", "8.25") }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("article", { name: "Volumen" })).toHaveTextContent("8.25"),
+    );
+  });
 });
+
+function dashboardFlow(marketId: number, price: string, quantity = "3.5") {
+  return {
+    exchange: "lighter",
+    market_id: marketId,
+    instrument: "ETH",
+    last_trade_price: price,
+    feed_status: "live",
+    volume: {
+      status: "live",
+      unit: "base",
+      windows: [
+        {
+          window_ms: 60_000,
+          status: "live",
+          base_quantity: quantity,
+          trade_count: 1,
+          usd_amount: null,
+        },
+      ],
+      activity: null,
+    },
+    large_trades: { status: "initializing" },
+    liquidity: { status: "initializing" },
+    sweeps: { status: "live" },
+    absorption: { status: "unavailable" },
+    delta: { status: "live", cvd_status: "live" },
+  };
+}
 
 function json(body: unknown): Promise<Response> {
   return Promise.resolve(jsonBody(body));

@@ -10,7 +10,8 @@ from typing import Any
 from app.domain.models import Candle
 from app.domain.order_book import IncomingOrderBook
 from app.domain.resolutions import RESOLUTION_MS
-from app.providers.lighter.normalize import candle_from_wire, order_book_from_wire
+from app.domain.trades import Trade
+from app.providers.lighter.normalize import candle_from_wire, order_book_from_wire, trades_from_wire
 
 logger = logging.getLogger(__name__)
 
@@ -18,8 +19,12 @@ _RESPONSE_CHANNEL = re.compile(r"^candle:(?P<market>\d+):(?P<resolution>[A-Za-z0
 _REQUEST_CHANNEL = re.compile(r"^candle/(?P<market>\d+)/(?P<resolution>[A-Za-z0-9]+)$")
 _ORDER_BOOK_RESPONSE = re.compile(r"^order_book:(?P<market>\d+)$")
 _ORDER_BOOK_REQUEST = re.compile(r"^order_book/(?P<market>\d+)$")
+_TRADE_RESPONSE = re.compile(r"^trade:(?P<market>\d+)$")
+_TRADE_REQUEST = re.compile(r"^trade/(?P<market>\d+)$")
 _CANDLE_TYPES = {"subscribed/candle", "update/candle"}
 _ORDER_BOOK_TYPES = {"subscribed/order_book", "update/order_book"}
+_TRADE_TYPES = {"subscribed/trade", "update/trade"}
+_MILLIS_MIN = 1_000_000_000_000
 
 
 @dataclass(frozen=True)
@@ -29,6 +34,8 @@ class ParsedStreamMessage:
     resolution: str | None = None
     candles: tuple[Candle, ...] = ()
     order_book: IncomingOrderBook | None = None
+    trades: tuple[Trade, ...] = ()
+    observed_at_ms: int | None = None
     stream: str | None = None
     detail: str | None = None
 
@@ -52,6 +59,8 @@ def parse_lighter_message(payload: object, *, exchange: str = "lighter") -> Pars
         return ParsedStreamMessage(kind="pong")
     if message_type in _ORDER_BOOK_TYPES:
         return _parse_order_book(payload, message_type)
+    if message_type in _TRADE_TYPES:
+        return _parse_trade(payload, message_type, exchange=exchange)
     if message_type not in _CANDLE_TYPES:
         detail = message_type if isinstance(message_type, str) else None
         return ParsedStreamMessage(kind="ignored", detail=detail)
@@ -113,6 +122,10 @@ def order_book_channel(market_id: int) -> str:
     return f"order_book/{market_id}"
 
 
+def trade_channel(market_id: int) -> str:
+    return f"trade/{market_id}"
+
+
 def _parse_order_book(payload: dict[str, Any], message_type: object) -> ParsedStreamMessage:
     """``subscribed/order_book`` is the acknowledgement and the full snapshot.
 
@@ -136,8 +149,57 @@ def _parse_order_book(payload: dict[str, Any], message_type: object) -> ParsedSt
         kind=kind,
         market_id=market_id,
         order_book=incoming,
+        observed_at_ms=_envelope_millis(payload.get("timestamp")),
         stream="order_book",
     )
+
+
+def _parse_trade(
+    payload: dict[str, Any],
+    message_type: object,
+    *,
+    exchange: str,
+) -> ParsedStreamMessage:
+    """``subscribed/trade`` acknowledges the channel. ``update/trade`` is the documented batch.
+
+    The published trade example uses ``update/trade``. The message envelope also
+    defines ``subscribed/<channel>`` as the snapshot acknowledgement, so both
+    are accepted. Trades are additive. Neither message replaces history.
+    """
+
+    market_id = _trade_market(payload.get("channel"))
+    if market_id is None:
+        channel = payload.get("channel")
+        if not isinstance(channel, str):
+            return ParsedStreamMessage(kind="error", detail="Trade message is missing a channel")
+        return ParsedStreamMessage(kind="ignored", detail=channel)
+    trades, problem = trades_from_wire(payload, exchange=exchange, market_id=market_id)
+    kind = "trade_snapshot" if message_type == "subscribed/trade" else "trade_update"
+    return ParsedStreamMessage(
+        kind=kind,
+        market_id=market_id,
+        trades=trades,
+        observed_at_ms=_envelope_millis(payload.get("timestamp")),
+        stream="trade",
+        detail=problem,
+    )
+
+
+def _trade_market(channel: object) -> int | None:
+    if not isinstance(channel, str):
+        return None
+    match = _TRADE_RESPONSE.fullmatch(channel)
+    if match is None:
+        return None
+    return int(match.group("market"))
+
+
+def _envelope_millis(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < _MILLIS_MIN:
+        return None
+    return value
 
 
 def _order_book_market(channel: object) -> int | None:
@@ -186,6 +248,9 @@ def _error_identity(payload: dict[str, Any]) -> tuple[str | None, int | None, st
         book = _ORDER_BOOK_RESPONSE.fullmatch(candidate) or _ORDER_BOOK_REQUEST.fullmatch(candidate)
         if book is not None:
             return "order_book", int(book.group("market")), None
+        trade = _TRADE_RESPONSE.fullmatch(candidate) or _TRADE_REQUEST.fullmatch(candidate)
+        if trade is not None:
+            return "trade", int(trade.group("market")), None
         match = _RESPONSE_CHANNEL.fullmatch(candidate) or _REQUEST_CHANNEL.fullmatch(candidate)
         if match is None:
             continue

@@ -28,8 +28,8 @@ type CandleChartProps = {
   ref: Ref<CandleChartHandle>;
 };
 
-const UP = "#2fad90";
-const DOWN = "#d4655b";
+const UP = "#3d9b86";
+const DOWN = "#b5524c";
 
 export function CandleChart({ ref }: CandleChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -45,8 +45,8 @@ export function CandleChart({ ref }: CandleChartProps) {
     const chart = createChart(container, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: "transparent" },
-        textColor: "#d9d6c8",
+        background: { type: ColorType.Solid, color: "#070808" },
+        textColor: "#b7b6b0",
         fontFamily: "Geist Variable, sans-serif",
         attributionLogo: true,
       },
@@ -71,6 +71,8 @@ export function CandleChart({ ref }: CandleChartProps) {
       borderVisible: false,
       wickUpColor: UP,
       wickDownColor: DOWN,
+      priceLineVisible: true,
+      lastValueVisible: true,
     });
     const volume = chart.addSeries(HistogramSeries, {
       priceFormat: { type: "volume" },
@@ -131,7 +133,7 @@ export function CandleChart({ ref }: CandleChartProps) {
   return (
     <div
       ref={containerRef}
-      className="h-full min-h-[420px] w-full"
+      className="h-full min-h-[28rem] w-full"
       role="img"
       aria-label="Candlestick chart with volume"
     />
@@ -152,6 +154,6 @@ function toVolume(bar: ChartBar): HistogramData<UTCTimestamp> {
   return {
     time: bar.time,
     value: bar.volume,
-    color: bar.close >= bar.open ? "rgba(47, 173, 144, 0.55)" : "rgba(212, 101, 91, 0.62)",
+    color: bar.close >= bar.open ? "rgba(61, 155, 134, 0.45)" : "rgba(181, 82, 76, 0.5)",
   };
 }
