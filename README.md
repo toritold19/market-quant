@@ -2,7 +2,7 @@
 
 Read-only market console. The API discovers instruments from Lighter, serves normalized candles, and forwards the public candle stream, the selected instrument's order book, and a market-flow reading from executed trades. The browser charts candles with TradingView Lightweight Charts and never calls the exchange itself.
 
-The first screen lets you pick the exchange, one instrument, and a timeframe. The default instrument is the most active market inside the quote asset shared by the largest group of markets. Quote volumes denominated in different assets are not compared.
+The first screen lets you pick the exchange, one instrument, and a timeframe. The preferred initial instrument is Lighter's XAU market when discovery lists that symbol. If it does not, the default is the most active market inside the quote asset shared by the largest group of markets. Quote volumes denominated in different assets are not compared. A market id is not hardcoded into that choice.
 
 ## Run locally
 

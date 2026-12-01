@@ -185,6 +185,84 @@ export type DeltaReading = {
   cvd_points: CvdPoint[];
 };
 
+export type InstrumentPreference = {
+  exchange: string;
+  symbol: string;
+};
+
+export type SessionQuality = "complete" | "provisional" | "partial" | "unavailable";
+
+export type SessionState = "upcoming" | "active" | "completed";
+
+export type SessionLevels = {
+  quality: SessionQuality;
+  open: string | null;
+  high: string | null;
+  low: string | null;
+  close: string | null;
+  range: string | null;
+  range_percent: string | null;
+  volume: string | null;
+  vwap: string | null;
+  vwap_basis: "trade" | "candle_approximation" | null;
+  buckets_expected: number;
+  buckets_present: number;
+  note: string | null;
+};
+
+export type SessionOccurrence = {
+  window_id: string;
+  name: string;
+  timezone: string;
+  state: SessionState;
+  start_ms: number;
+  end_ms: number;
+  levels: SessionLevels;
+};
+
+export type SessionSnapshot = {
+  exchange: string;
+  market_id: number;
+  symbol: string;
+  profile: {
+    profile_id: string;
+    asset_class: string;
+    base_asset: string;
+    session_profile_id: string | null;
+    reference_calendar_id: string | null;
+  } | null;
+  quote_asset: string | null;
+  session_profile: {
+    profile_id: string;
+    label: string;
+    kind: "analytical";
+    source: string;
+    windows: {
+      window_id: string;
+      name: string;
+      timezone: string;
+      start_hour: number;
+      start_minute: number;
+      end_hour: number;
+      end_minute: number;
+    }[];
+  } | null;
+  source_resolution: string | null;
+  source_note: string;
+  reference_calendar: { status: "unverified"; calendar_id: string | null; detail: string };
+  exchange_availability: { status: string; source: string; detail: string };
+  occurrences: SessionOccurrence[];
+  daily: { timezone: "UTC"; start_ms: number; end_ms: number; levels: SessionLevels } | null;
+  previous_day: { timezone: "UTC"; start_ms: number; end_ms: number; levels: SessionLevels } | null;
+  next_transition: {
+    window_id: string;
+    name: string;
+    timezone: string;
+    kind: "open" | "close";
+    at_ms: number;
+  } | null;
+};
+
 export type MarketFlow = {
   exchange: string;
   market_id: number;

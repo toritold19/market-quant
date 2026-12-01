@@ -12,7 +12,7 @@ Browser  --HTTP/WS-->  FastAPI  --REST/WS-->  Lighter public API
 
 ## Boundaries
 
-- `app/domain` holds the normalized instrument, candle, order book, trade, and market-flow models. Prices and quantities are `Decimal` values and are serialized as strings. Parsing of Lighter payloads stays in the provider. Flow metrics read the trade engine and a live book view. They do not parse exchange messages.
+- `app/domain` holds the normalized instrument, candle, order book, trade, and market-flow models, plus instrument profiles and analytical sessions. Prices and quantities are `Decimal` values and are serialized as strings. Parsing of Lighter payloads stays in the provider. Flow metrics read the trade engine and a live book view. Session levels read normalized candles and, when a complete trade tape is supplied, trades. They do not parse exchange messages.
 - `app/providers/lighter` is the only code that knows Lighter URLs, field names, and channel names.
 - `app/instruments` caches discovery and filters it. The active instrument is chosen in the browser from that list.
 - `app/market_data` loads candle history and fans one Lighter stream out to browser sockets. The order book engine and the market-flow state for each selected market live here, beside the candle hub.
@@ -23,6 +23,8 @@ A future exchange is a new provider plus a registry entry. The history service, 
 ## Active instrument
 
 The API can serve any discovered market. Instruments are keyed by exchange and market id, so a market id from another provider cannot collide with a Lighter id. Each browser socket subscribes to one market and one resolution. The console keeps a single selection. The upstream socket subscribes only to channels that still have listeners and resubscribes after a disconnect.
+
+`GET /api/preferences` publishes the preferred initial instrument as an exchange id and a symbol. The browser resolves that symbol against the catalog and, if it is missing, falls back to the quote-volume rule. A market id is not part of the preference. `GET /api/sessions` computes levels for that one request. There is no process-wide selected instrument and no process-wide session.
 
 An upstream candle channel is confirmed only after Lighter sends `subscribed/candle`. `update/candle` does not confirm a subscription. The order book channel is confirmed only after `subscribed/order_book`. `update/order_book` does not confirm it. The trade channel is confirmed by `subscribed/trade` or by the first well-formed `update/trade` after the subscribe frame was written. That second path is a choice for this additive channel: the published trade example is `update/trade`, and prints are deduplicated by id. A failed subscription is removed from the confirmed set. The browser `subscribed` message is the candle acknowledgement. The order book and the market flow are separate messages.
 

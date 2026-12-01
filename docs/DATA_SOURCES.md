@@ -102,6 +102,8 @@ Fields taken from the trade object when they are present and valid:
 
 `docs.lighter.xyz` names `is_maker_ask` and does not define it in prose. The mapping above is `false` = aggressive buy and `true` = aggressive sell. It is not inferred from the print's price.
 
+`GET /api/preferences` returns the preferred initial exchange and symbol. `GET /api/sessions` returns analytical session levels for one instrument from 15-minute candles. Those candle reads are reused for a short time by an in-process cache keyed by exchange, market id, and resolution. The trade tape is not treated as complete, so VWAP on that route is a candle approximation. The reference calendar is unverified. Tokyo is 09:00–18:00 `Asia/Tokyo`. Daily levels are UTC calendar days.
+
 The service sends the browser a market-flow snapshot (`type: "market_flow"`). Volume, the large-trade lookback, the liquidity label, delta, sweeps, and absorption all use the selected candle period (`1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `12h`, or `1d`), one period at a time. A USD total is included only when every print in that period had `usd_amount`. Liquidity numbers come only from a book whose status is `live`.
 
 ## Channels identified and not subscribed

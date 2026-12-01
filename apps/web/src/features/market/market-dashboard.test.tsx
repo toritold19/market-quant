@@ -22,6 +22,8 @@ vi.mock("@/features/chart/candle-chart", () => {
         upsert(bar: ChartBar) {
           chartEvents.push({ type: "upsert", times: [bar.time] });
         },
+        setOverlays() {},
+        setSessionBands() {},
       }));
       return <div data-testid="chart" />;
     },
@@ -242,6 +244,8 @@ describe("market dashboard races", () => {
     FakeWebSocket.latest?.open();
     FakeWebSocket.latest?.receive(JSON.stringify({ type: "market_flow", flow: dashboardFlow(1, "15") }));
     await waitFor(() => expect(screen.getByText("Last trade")).toBeInTheDocument());
+    expect(screen.queryByRole("article", { name: "Volumen" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Flujo" }));
     expect(screen.getByRole("article", { name: "Volumen" })).toHaveTextContent("3.5");
     expect(screen.queryByText("Candle close")).not.toBeInTheDocument();
 

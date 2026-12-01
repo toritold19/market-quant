@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { TickMarkType, type UTCTimestamp } from "lightweight-charts";
 import { canApplyBar, formatUtcTick, toChartBar } from "@/features/chart/bars";
-import { chooseInitialInstrument, formatPercent, formatPrice } from "@/features/market/format";
+import { chooseInitialInstrument, formatPercent, formatPrice, symbolMatches } from "@/features/market/format";
 import type { Candle, Instrument } from "@/types/market";
 
 function instrument(overrides: Partial<Instrument>): Instrument {
@@ -83,6 +83,27 @@ describe("instrument selection", () => {
       }),
     ]);
     expect(selected?.symbol).toBe("SMALL");
+  });
+
+  it("prefers the configured symbol and ignores a market id", () => {
+    const selected = chooseInitialInstrument(
+      [
+        instrument({ symbol: "ETH", market_id: 92, daily_quote_volume: "1000" }),
+        instrument({ symbol: "XAU-USD", market_id: 7, daily_quote_volume: "1" }),
+      ],
+      { exchange: "lighter", symbol: "XAU" },
+    );
+    expect(selected?.market_id).toBe(7);
+    expect(symbolMatches("XAUUSD", "XAU")).toBe(true);
+    expect(symbolMatches("XAUSTR", "XAU")).toBe(false);
+  });
+
+  it("keeps the volume fallback when the preferred symbol is missing", () => {
+    const selected = chooseInitialInstrument(
+      [instrument({ symbol: "BETA", market_id: 4, daily_quote_volume: "9" })],
+      { exchange: "lighter", symbol: "XAU" },
+    );
+    expect(selected?.symbol).toBe("BETA");
   });
 
   it("does not rank instruments whose quote asset is unknown", () => {

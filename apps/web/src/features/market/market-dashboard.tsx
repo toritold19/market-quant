@@ -17,7 +17,17 @@ import { MarketFlowPanel } from "@/features/market/market-flow-panel";
 import { ActivityTimeline, TerminalRail } from "@/features/market/terminal-rail";
 import { createMarketSession } from "@/features/market/market-session";
 import { priceSourceLabel, selectDisplayedPrice } from "@/features/market/price";
-import { fetchCandles, fetchExchanges, fetchInstruments } from "@/services/market";
+import {
+  browserTimeZone,
+  buildActivityEvents,
+  overlayLines,
+  sessionBands,
+  type ActivityEvent,
+  type CrossingMemory,
+  type OverlayId,
+} from "@/features/market/session-levels";
+import { OverlayBar, OverviewStrip, SessionBoard } from "@/features/market/workspace";
+import { fetchCandles, fetchExchanges, fetchInitialPreference, fetchInstruments, fetchSessions } from "@/services/market";
 import { openMarketSocket, type MarketSocket } from "@/services/market-socket";
 import type {
   Candle,
@@ -26,7 +36,23 @@ import type {
   Instrument,
   MarketFlow,
   OrderBookState,
+  SessionSnapshot,
 } from "@/types/market";
+
+type WorkspaceView = "mercado" | "flujo" | "sesiones" | "eventos";
+
+const RESOLUTION_MS: Record<string, number> = {
+  "1m": 60_000,
+  "5m": 300_000,
+  "15m": 900_000,
+  "30m": 1_800_000,
+  "1h": 3_600_000,
+  "4h": 14_400_000,
+  "12h": 43_200_000,
+  "1d": 86_400_000,
+};
+
+const FLOW_SOURCES = new Set(["operaciones ejecutadas", "barridos", "absorción"]);
 
 export function MarketDashboard() {
   const [exchanges, setExchanges] = useState<ExchangeInfo[]>([]);
@@ -46,6 +72,11 @@ export function MarketDashboard() {
   const [railOpen, setRailOpen] = useState(false);
   const [orderBook, setOrderBook] = useState<OrderBookState | null>(null);
   const [marketFlow, setMarketFlow] = useState<MarketFlow | null>(null);
+  const [view, setView] = useState<WorkspaceView>("mercado");
+  const [sessions, setSessions] = useState<SessionSnapshot | null>(null);
+  const [overlays, setOverlays] = useState<OverlayId[]>([]);
+  const [displayZone, setDisplayZone] = useState(browserTimeZone);
+  const [events, setEvents] = useState<ActivityEvent[]>([]);
 
   const chartRef = useRef<CandleChartHandle>(null);
   const socketRef = useRef<MarketSocket | null>(null);
@@ -56,6 +87,7 @@ export function MarketDashboard() {
   const exchangeRef = useRef(exchangeId);
   const resolutionRef = useRef(resolution);
   const reloadRef = useRef<() => void>(() => {});
+  const crossingRef = useRef<CrossingMemory | null>(null);
 
   const exchange = exchanges.find((item) => item.id === exchangeId) ?? null;
   const instrument =
@@ -122,8 +154,8 @@ export function MarketDashboard() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([fetchExchanges(), fetchInstruments(exchangeId)])
-      .then(([nextExchanges, nextInstruments]) => {
+    Promise.all([fetchExchanges(), fetchInstruments(exchangeId), fetchInitialPreference()])
+      .then(([nextExchanges, nextInstruments, preference]) => {
         if (cancelled) return;
         const owned = nextInstruments.filter((item) => item.exchange === exchangeId);
         setExchanges(nextExchanges);
@@ -133,7 +165,7 @@ export function MarketDashboard() {
           currentInstrumentId !== null &&
           owned.some((item) => item.market_id === currentInstrumentId)
             ? currentInstrumentId
-            : chooseInitialInstrument(owned)?.market_id ?? null;
+            : chooseInitialInstrument(owned, preference)?.market_id ?? null;
         if (nextInstrumentId !== currentInstrumentId) {
           chartRef.current?.clear();
           setLastCandle(null);
@@ -220,6 +252,34 @@ export function MarketDashboard() {
     };
   }, [exchangeId, instrumentId, instrument?.price_decimals, resolution, reloadToken]);
 
+  useEffect(() => {
+    if (instrumentId === null) return;
+    let cancelled = false;
+    const marketId = instrumentId;
+    const load = () => {
+      fetchSessions(exchangeId, marketId).then((snapshot) => {
+        if (!cancelled) setSessions(snapshot);
+      });
+    };
+    load();
+    const timer = window.setInterval(load, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [exchangeId, instrumentId, reloadToken]);
+
+  useEffect(() => {
+    const current =
+      sessions && sessions.exchange === exchangeId && sessions.market_id === instrumentId ? sessions : null;
+    chartRef.current?.setOverlays?.(overlayLines(current, overlays));
+    const step = RESOLUTION_MS[resolution] ?? 60_000;
+    const now = Date.now();
+    chartRef.current?.setSessionBands?.(
+      sessionBands(current?.session_profile?.windows ?? [], now - step * 520, now + step * 30),
+    );
+  }, [sessions, overlays, exchangeId, instrumentId, resolution]);
+
   const flowForSelection =
     marketFlow === null || instrumentId === null
       ? null
@@ -243,12 +303,31 @@ export function MarketDashboard() {
   const bookChip = bookChipLabel(selectedBook?.status);
   const tradeChip = tradeChipLabel(flowForSelection?.feed_status);
 
+  const sessionView =
+    sessions && sessions.exchange === exchangeId && sessions.market_id === instrumentId ? sessions : null;
+  const zones = [...new Set([displayZone, "UTC", ...(sessionView?.occurrences.map((item) => item.timezone) ?? [])])];
+  const showChart = view === "mercado" || view === "sesiones";
+  const flowEvents = events.filter((event) => FLOW_SOURCES.has(event.source));
+
+  useEffect(() => {
+    const next = buildActivityEvents({
+      flow: flowForSelection,
+      sessions: sessionView,
+      price,
+      priceSource: priceSourceLabel(displayed.source),
+      instrumentKey: `${exchangeId}:${instrumentId ?? "none"}`,
+      nowMs: Date.now(),
+      memory: crossingRef.current,
+    });
+    crossingRef.current = next.memory;
+    setEvents(next.events);
+  }, [marketFlow, sessions, price, displayed.source, exchangeId, instrumentId, flowForSelection, sessionView]);
+
   return (
     <div className="flex h-full min-h-0 flex-col overflow-x-hidden overflow-y-auto bg-[#070808] text-[#d9d6c8]">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
-        <div className="min-w-0">
-          <p className="text-[10px] tracking-[0.16em] text-[#8a8880] uppercase">Lighter</p>
-          <h1 className="text-sm font-medium tracking-tight">Market Intelligence</h1>
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <h1 className="text-sm font-medium tracking-tight">Market Quant</h1>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           <ConnectionStatus status={feed} />
@@ -259,7 +338,7 @@ export function MarketDashboard() {
       </header>
 
       <section className="grid gap-3 border-b border-white/10 px-3 py-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
-        <div className="grid min-w-0 gap-2 sm:grid-cols-[8rem_minmax(0,16rem)_minmax(0,1fr)] sm:items-end">
+        <div className="grid min-w-0 gap-2 sm:grid-cols-[8rem_minmax(0,16rem)] sm:items-end">
           <label className="grid gap-1 text-[11px] text-[#8a8880]">
             Exchange
             <select
@@ -272,6 +351,7 @@ export function MarketDashboard() {
                 setCatalogError(null);
                 setMarketFlow(null);
                 setOrderBook(null);
+                setSessions(null);
                 setCandleConfirmed(false);
                 setInstrumentId(null);
                 setExchangeId(event.target.value);
@@ -300,32 +380,10 @@ export function MarketDashboard() {
                 setOrderBook(null);
                 setCandleConfirmed(false);
                 setCandlePhase("loading");
+                setSessions(null);
                 setInstrumentId(next.market_id);
               }}
             />
-          </div>
-          <div className="grid min-w-0 gap-1 text-[11px] text-[#8a8880]">
-            Timeframe
-            <div className="flex flex-wrap gap-1" role="group" aria-label="Timeframe">
-              {resolutions.map((item) => (
-                <Button
-                  key={item}
-                  size="sm"
-                  variant={item === resolution ? "default" : "outline"}
-                  aria-pressed={item === resolution}
-                  onClick={() => {
-                    if (item === resolution) return;
-                    chartRef.current?.clear();
-                    setLastCandle(null);
-                    setCandleConfirmed(false);
-                    setCandlePhase("loading");
-                    setResolution(item);
-                  }}
-                >
-                  {item}
-                </Button>
-              ))}
-            </div>
           </div>
         </div>
 
@@ -353,14 +411,67 @@ export function MarketDashboard() {
         </div>
       </section>
 
-      <MarketFlowPanel
-        flow={flowForSelection}
-        priceDecimals={instrument?.price_decimals ?? 2}
-      />
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-2 py-1">
+        <nav className="flex flex-wrap gap-1" aria-label="Secciones">
+          {(
+            [
+              ["mercado", "Mercado"],
+              ["flujo", "Flujo"],
+              ["sesiones", "Sesiones"],
+              ["eventos", "Eventos"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={view === id}
+              className={`border px-2 py-0.5 text-[11px] tracking-wide uppercase ${
+                view === id ? "border-[#c4a574] text-[#d9d6c8]" : "border-transparent text-[#8a8880]"
+              }`}
+              onClick={() => setView(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+        <div className="flex flex-wrap gap-1" role="group" aria-label="Timeframe">
+          {resolutions.map((item) => (
+            <Button
+              key={item}
+              size="sm"
+              variant={item === resolution ? "default" : "outline"}
+              aria-pressed={item === resolution}
+              onClick={() => {
+                if (item === resolution) return;
+                chartRef.current?.clear();
+                setLastCandle(null);
+                setCandleConfirmed(false);
+                setCandlePhase("loading");
+                setResolution(item);
+              }}
+            >
+              {item}
+            </Button>
+          ))}
+        </div>
+      </div>
 
-      <section className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_18rem]">
-        <div className="relative min-h-[28rem] min-w-0" data-chart-slot="price volume">
+      <section
+        hidden={!showChart}
+        className={`grid min-h-0 flex-1 ${view === "mercado" ? "lg:grid-cols-[minmax(0,1fr)_18rem]" : ""}`}
+      >
+        <div className="relative min-h-[24rem] min-w-0 lg:min-h-[28rem]" data-chart-slot="price volume">
         <CandleChart ref={chartRef} />
+        <div className="absolute top-2 left-2 z-10 max-w-[75%]">
+          <OverlayBar
+            enabled={overlays}
+            onToggle={(id) =>
+              setOverlays((current) =>
+                current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+              )
+            }
+          />
+        </div>
         <p className="pointer-events-none absolute bottom-8 left-14 text-[11px] tracking-wide text-muted-foreground uppercase">
           Volume
         </p>
@@ -393,29 +504,66 @@ export function MarketDashboard() {
           />
         ) : null}
         </div>
-        <aside className="min-w-0 border-white/10 xl:border-l">
-          <button
-            type="button"
-            className="w-full border-b border-white/10 px-2 py-1 text-left text-[11px] tracking-wide text-[#8a8880] uppercase lg:hidden"
-            onClick={() => setRailOpen((open) => !open)}
-          >
-            {railOpen ? "Ocultar libro" : "Libro y operaciones"}
-          </button>
-          <div className={railOpen ? "block" : "hidden lg:block"}>
-            <TerminalRail
-              book={selectedBook}
+        {view === "mercado" ? (
+          <aside className="min-w-0 border-white/10 xl:border-l">
+            <button
+              type="button"
+              className="w-full border-b border-white/10 px-2 py-1 text-left text-[11px] tracking-wide text-[#8a8880] uppercase lg:hidden"
+              onClick={() => setRailOpen((open) => !open)}
+            >
+              {railOpen ? "Ocultar libro" : "Libro"}
+            </button>
+            <div className={railOpen ? "block" : "hidden lg:block"}>
+              <TerminalRail
+                book={selectedBook}
+                flow={flowForSelection}
+                priceDecimals={instrument?.price_decimals ?? 2}
+                sizeDecimals={instrument?.size_decimals ?? 8}
+                layout="book"
+              />
+            </div>
+          </aside>
+        ) : null}
+      </section>
+      {view === "mercado" ? (
+        <OverviewStrip
+          snapshot={sessionView}
+          priceDecimals={instrument?.price_decimals ?? 2}
+          dailyChange={change}
+          displayZone={displayZone}
+          zones={zones}
+          onZone={setDisplayZone}
+        />
+      ) : null}
+      {view === "mercado" || view === "sesiones" ? (
+        <SessionBoard
+          snapshot={sessionView}
+          priceDecimals={instrument?.price_decimals ?? 2}
+          sizeDecimals={instrument?.size_decimals ?? 4}
+          displayZone={displayZone}
+          expanded={view === "sesiones"}
+        />
+      ) : null}
+      {view === "flujo" ? (
+        <section className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_20rem]">
+          <div className="min-w-0">
+            <MarketFlowPanel
               flow={flowForSelection}
               priceDecimals={instrument?.price_decimals ?? 2}
-              sizeDecimals={instrument?.size_decimals ?? 8}
+              expanded
             />
+            <ActivityTimeline events={flowEvents} mode="details" />
           </div>
-        </aside>
-      </section>
-      <ActivityTimeline
-        flow={flowForSelection}
-        priceDecimals={instrument?.price_decimals ?? 2}
-        sizeDecimals={instrument?.size_decimals ?? 8}
-      />
+          <TerminalRail
+            book={selectedBook}
+            flow={flowForSelection}
+            priceDecimals={instrument?.price_decimals ?? 2}
+            sizeDecimals={instrument?.size_decimals ?? 8}
+            layout="both"
+          />
+        </section>
+      ) : null}
+      {view === "eventos" ? <ActivityTimeline events={events} mode="full" /> : null}
       <Attribution />
     </div>
   );
