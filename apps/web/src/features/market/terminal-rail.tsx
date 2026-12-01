@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { liveOrderBook } from "@/features/market/order-book-view";
 import { formatPrice } from "@/features/market/format";
 import { formatInZone } from "@/features/market/session-levels";
@@ -12,73 +11,51 @@ export function TerminalRail({
   flow,
   priceDecimals,
   sizeDecimals,
+  layout = "book",
 }: {
   book: OrderBookState | null;
   flow: MarketFlow | null;
   priceDecimals: number;
   sizeDecimals: number;
+  layout?: "book" | "both";
 }) {
-  const [tab, setTab] = useState<"book" | "trades">("book");
+  if (layout === "both") {
+    return (
+      <div className="grid min-w-0 gap-2 p-2">
+        <BookPane book={book} priceDecimals={priceDecimals} sizeDecimals={sizeDecimals} />
+        <TradePane flow={flow} priceDecimals={priceDecimals} sizeDecimals={sizeDecimals} />
+      </div>
+    );
+  }
   return (
     <div className="grid min-w-0 gap-2 p-2">
-      <div className="flex gap-1" role="tablist" aria-label="Libro y operaciones">
-        <TabButton active={tab === "book"} onClick={() => setTab("book")}>
-          Libro
-        </TabButton>
-        <TabButton active={tab === "trades"} onClick={() => setTab("trades")}>
-          Operaciones
-        </TabButton>
-      </div>
-      {tab === "book" ? (
-        <BookPane book={book} priceDecimals={priceDecimals} sizeDecimals={sizeDecimals} />
-      ) : (
-        <TradePane flow={flow} priceDecimals={priceDecimals} sizeDecimals={sizeDecimals} />
-      )}
+      <BookPane book={book} priceDecimals={priceDecimals} sizeDecimals={sizeDecimals} />
     </div>
-  );
-}
-
-function TabButton({
-  active,
-  onClick,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={active}
-      className={`border px-2 py-0.5 text-[11px] uppercase ${active ? "border-[#c4a574] text-[#d9d6c8]" : "border-white/10 text-[#8a8880]"}`}
-      onClick={onClick}
-    >
-      {children}
-    </button>
   );
 }
 
 export function ActivityTimeline({
   events,
-  open,
+  mode,
 }: {
   events: ActivityEvent[];
-  open: boolean;
+  mode: "details" | "full";
 }) {
+  const title = mode === "full" ? "Eventos" : "Detalle de actividad";
   return (
-    <details className="border-t border-white/10" open={open}>
-      <summary className="cursor-pointer px-3 py-1.5 text-[11px] tracking-wide text-[#8a8880] uppercase">
-        Actividad {events.length > 0 ? `· ${events.length}` : ""}
-      </summary>
+    <section aria-label={title} className="min-w-0 border-t border-white/10">
+      <h2 className="px-3 py-1.5 text-[11px] tracking-wide text-[#8a8880] uppercase">
+        {title} {events.length > 0 ? `· ${events.length}` : ""}
+      </h2>
       {events.length === 0 ? (
         <p className="px-3 pb-2 text-xs text-[#8a8880]">Sin eventos con datos de origen.</p>
       ) : (
-        <ol className={open ? "max-h-80 overflow-auto px-3 pb-2" : "max-h-40 overflow-auto px-3 pb-2"}>
+        <ol className={mode === "full" ? "px-3 pb-3" : "max-h-80 overflow-auto px-3 pb-2"}>
           {events.map((event) => (
             <li key={event.id} className="border-t border-white/5 py-1 text-[11px]">
-              <span className="font-mono text-[#8a8880]">{formatInZone(event.timestampMs, "UTC")} UTC</span>
+              <span className="font-mono text-[#8a8880]">
+                {event.timestampMs === null ? "Condición actual" : `${formatInZone(event.timestampMs, "UTC")} UTC`}
+              </span>
               <span className={`ml-2 ${event.tone}`}>{event.label}</span>
               <span className="mt-0.5 block text-[#8a8880]">
                 Fuente: {event.source}. {event.evidence.join(" · ")}
@@ -87,7 +64,7 @@ export function ActivityTimeline({
           ))}
         </ol>
       )}
-    </details>
+    </section>
   );
 }
 

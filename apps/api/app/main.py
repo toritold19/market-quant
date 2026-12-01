@@ -16,6 +16,7 @@ from app.core.logging import configure_logging
 from app.instruments.service import InstrumentCatalog
 from app.market_data.history import CandleHistory
 from app.market_data.hub import LiveMarketHub
+from app.market_data.session_cache import SessionCandleCache
 from app.providers.lighter.rest import LighterProvider, LighterRestClient
 
 
@@ -32,6 +33,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.provider = provider
         app.state.catalog = catalog
         app.state.history = CandleHistory(provider, catalog)
+        app.state.session_candles = SessionCandleCache()
         app.state.hub = LiveMarketHub(resolved)
         await app.state.hub.start()
         try:

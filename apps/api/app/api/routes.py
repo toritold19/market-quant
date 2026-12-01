@@ -101,7 +101,8 @@ async def get_sessions(
         raise AppError(f"No instrument with market id {market_id}", status_code=404)
     settings = request.app.state.settings
     limit = min(SESSION_CANDLE_LIMIT, settings.candle_max_limit)
-    candles = await request.app.state.history.get_candles(
+    candles = await request.app.state.session_candles.get(
+        request.app.state.history,
         exchange,
         market_id,
         SESSION_RESOLUTION,

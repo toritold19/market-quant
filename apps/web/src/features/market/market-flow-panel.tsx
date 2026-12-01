@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import { displayMetric } from "@/features/market/flow-view";
 import { formatPrice } from "@/features/market/format";
 import type {
@@ -37,17 +37,24 @@ const STATUS_LABEL: Record<MetricStatus, string> = {
   invalid: "inválido",
 };
 
+const ExpandedFlow = createContext(false);
+
 export function MarketFlowPanel({
   flow,
   priceDecimals,
+  expanded = false,
 }: {
   flow: MarketFlow | null;
   priceDecimals: number;
+  expanded?: boolean;
 }) {
   return (
-    <section aria-label="Flujo del mercado" className="border-b border-white/10 px-3 py-1">
-      <h2 className="mb-1 text-[11px] font-medium tracking-wide uppercase">Flujo del mercado</h2>
-      <div className="grid gap-1 sm:grid-cols-2 lg:grid-cols-6">
+    <ExpandedFlow.Provider value={expanded}>
+    <section aria-label="Flujo del mercado" className={expanded ? "px-3 py-3" : "border-b border-white/10 px-3 py-1"}>
+      <h2 className={expanded ? "mb-3 text-sm font-medium tracking-wide uppercase" : "mb-1 text-[11px] font-medium tracking-wide uppercase"}>
+        Flujo del mercado
+      </h2>
+      <div className={expanded ? "grid gap-3 md:grid-cols-2 xl:grid-cols-3" : "grid gap-1 sm:grid-cols-2 lg:grid-cols-6"}>
         <VolumeCard flow={flow} />
         <LargeTradeCard flow={flow} priceDecimals={priceDecimals} />
         <LiquidityCard flow={flow} priceDecimals={priceDecimals} />
@@ -56,6 +63,7 @@ export function MarketFlowPanel({
         <DeltaCard flow={flow} />
       </div>
     </section>
+    </ExpandedFlow.Provider>
   );
 }
 
@@ -286,12 +294,13 @@ function Card({
   chart: ReactNode;
   children?: ReactNode;
 }) {
+  const expanded = useContext(ExpandedFlow);
   return (
     <article
       aria-label={title}
       data-status={status}
       title={hint}
-      className="min-w-0 border border-white/10 bg-[#0c0d0d] px-2 py-1.5"
+      className={expanded ? "min-w-0 border border-white/10 bg-[#0c0d0d] px-3 py-3" : "min-w-0 border border-white/10 bg-[#0c0d0d] px-2 py-1.5"}
     >
       <div className="mb-2 flex items-start justify-between gap-2">
         <div>
@@ -305,7 +314,7 @@ function Card({
         </div>
         <StatusText status={status} />
       </div>
-      <p className={`font-mono text-sm leading-none tabular-nums ${valueClass ?? ""}`}>{value ?? "—"}</p>
+      <p className={`font-mono leading-none tabular-nums ${expanded ? "text-2xl" : "text-sm"} ${valueClass ?? ""}`}>{value ?? "—"}</p>
       <p className={`mt-1 text-[11px] leading-snug ${valueClass ?? "text-muted-foreground"}`}>{detail}</p>
       {chart ? <div className="mt-1">{chart}</div> : null}
       {children ? <div className="mt-2 grid gap-1">{children}</div> : null}

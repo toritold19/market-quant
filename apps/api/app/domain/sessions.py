@@ -140,11 +140,11 @@ class SessionSnapshot(BaseModel):
 
 _FX_SOURCE = (
     "Ventanas analíticas alineadas al reloj local de las sesiones de efectivo de divisas: "
-    "Tokio 00:00–09:00 Asia/Tokyo, Londres 08:00–17:00 Europe/London y Nueva York "
-    "08:00–17:00 America/New_York. Es el convenio horario que usan los manuales de "
-    "sesión de divisas, no un aviso de Lighter, ni el horario de COMEX o de la LBMA. "
-    "No se verificó un calendario oficial para estos límites, así que no son una apertura "
-    "oficial y no cierran el perpetuo."
+    "Tokio 09:00–18:00 Asia/Tokyo (00:00–09:00 UTC, sin horario de verano), "
+    "Londres 08:00–17:00 Europe/London y Nueva York 08:00–17:00 America/New_York. "
+    "Es el convenio horario que usan los manuales de sesión de divisas, no un aviso de "
+    "Lighter, ni el horario de COMEX o de la LBMA. No se verificó un calendario oficial "
+    "para estos límites, así que no son una apertura oficial y no cierran el perpetuo."
 )
 
 FX_CASH_PROFILE = SessionProfile(
@@ -157,9 +157,9 @@ FX_CASH_PROFILE = SessionProfile(
             window_id="asia",
             name="Asia",
             timezone="Asia/Tokyo",
-            start_hour=0,
+            start_hour=9,
             start_minute=0,
-            end_hour=9,
+            end_hour=18,
             end_minute=0,
         ),
         SessionWindow(

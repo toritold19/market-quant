@@ -9,7 +9,12 @@ import {
   type HistogramData,
   type IChartApi,
   type IPriceLine,
+  type IPrimitivePaneRenderer,
+  type IPrimitivePaneView,
   type ISeriesApi,
+  type ISeriesPrimitive,
+  type SeriesAttachedParameter,
+  type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
 import {
@@ -19,6 +24,7 @@ import {
   priceMinMove,
   type ChartBar,
 } from "@/features/chart/bars";
+import type { ChartSessionBand } from "@/features/market/session-levels";
 
 export type ChartPriceLine = {
   id: string;
@@ -33,6 +39,7 @@ export type CandleChartHandle = {
   setCandles: (bars: ChartBar[], priceDecimals: number) => void;
   upsert: (bar: ChartBar) => void;
   setOverlays: (lines: ChartPriceLine[]) => void;
+  setSessionBands: (bands: ChartSessionBand[]) => void;
 };
 
 type CandleChartProps = {
@@ -51,6 +58,8 @@ export function CandleChart({ ref }: CandleChartProps) {
   const readyRef = useRef(false);
   const overlaysRef = useRef<ChartPriceLine[]>([]);
   const priceLinesRef = useRef<IPriceLine[]>([]);
+  const bandsPrimitiveRef = useRef<SessionBandsPrimitive | null>(null);
+  const barTimesRef = useRef<number[]>([]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -94,7 +103,10 @@ export function CandleChart({ ref }: CandleChartProps) {
       priceLineVisible: false,
     });
     chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.78, bottom: 0 } });
-    chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.06, bottom: 0.24 } });
+    chart.priceScale("right").applyOptions({ scaleMargins: { top: 0.08, bottom: 0.24 } });
+    const bands = new SessionBandsPrimitive();
+    candles.attachPrimitive(bands);
+    bandsPrimitiveRef.current = bands;
     chartRef.current = chart;
     candlesRef.current = candles;
     volumeRef.current = volume;
@@ -103,6 +115,7 @@ export function CandleChart({ ref }: CandleChartProps) {
       chartRef.current = null;
       candlesRef.current = null;
       volumeRef.current = null;
+      bandsPrimitiveRef.current = null;
       readyRef.current = false;
     };
   }, []);
@@ -111,7 +124,9 @@ export function CandleChart({ ref }: CandleChartProps) {
     clear() {
       readyRef.current = false;
       lastTimeRef.current = null;
+      barTimesRef.current = [];
       removeOverlays();
+      bandsPrimitiveRef.current?.update([], []);
       candlesRef.current?.setData([]);
       volumeRef.current?.setData([]);
     },
@@ -129,10 +144,12 @@ export function CandleChart({ ref }: CandleChartProps) {
       });
       candles.setData(bars.map(toCandle));
       volume.setData(bars.map(toVolume));
+      barTimesRef.current = bars.map((bar) => bar.time);
       lastTimeRef.current = bars.at(-1)?.time ?? null;
       readyRef.current = true;
       chart.timeScale().fitContent();
       drawOverlays();
+      bandsPrimitiveRef.current?.update(bandsPrimitiveRef.current.bands, barTimesRef.current);
     },
     upsert(bar) {
       const candles = candlesRef.current;
@@ -141,11 +158,18 @@ export function CandleChart({ ref }: CandleChartProps) {
       if (!canApplyBar(lastTimeRef.current, bar.time)) return;
       candles.update(toCandle(bar));
       volume.update(toVolume(bar));
+      const times = barTimesRef.current;
+      if (times.length === 0 || bar.time > times[times.length - 1]!) times.push(bar.time);
+      else if (bar.time === times[times.length - 1]) times[times.length - 1] = bar.time;
       lastTimeRef.current = bar.time;
+      bandsPrimitiveRef.current?.update(bandsPrimitiveRef.current.bands, times);
     },
     setOverlays(lines) {
       overlaysRef.current = lines;
       drawOverlays();
+    },
+    setSessionBands(bands) {
+      bandsPrimitiveRef.current?.update(bands, barTimesRef.current);
     },
   }), []);
 
@@ -183,6 +207,132 @@ export function CandleChart({ ref }: CandleChartProps) {
       aria-label="Candlestick chart with volume"
     />
   );
+}
+
+class SessionBandsPrimitive implements ISeriesPrimitive<Time> {
+  bands: ChartSessionBand[] = [];
+  private times: number[] = [];
+  private requestUpdate: () => void = () => {};
+  private chart: IChartApi | null = null;
+  private readonly views: readonly IPrimitivePaneView[];
+
+  constructor() {
+    this.views = [new SessionBandPaneView(this)];
+  }
+
+  attached(param: SeriesAttachedParameter<Time>) {
+    this.chart = param.chart;
+    this.requestUpdate = param.requestUpdate;
+  }
+
+  detached() {
+    this.chart = null;
+    this.requestUpdate = () => {};
+  }
+
+  paneViews() {
+    return this.views;
+  }
+
+  update(bands: ChartSessionBand[], times: number[]) {
+    this.bands = bands;
+    this.times = times;
+    this.requestUpdate();
+  }
+
+  timeToX(target: number): number | null {
+    const chart = this.chart;
+    const times = this.times;
+    if (!chart || times.length < 2) return null;
+    const scale = chart.timeScale();
+    const xAt = (time: number) => scale.timeToCoordinate(time as UTCTimestamp);
+    const first = times[0]!;
+    const last = times[times.length - 1]!;
+    let left = first;
+    let right = times[1]!;
+    if (target > first && target < last) {
+      let lo = 0;
+      let hi = times.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (times[mid]! <= target) lo = mid;
+        else hi = mid;
+      }
+      left = times[lo]!;
+      right = times[hi]!;
+    } else if (target >= last) {
+      left = times[times.length - 2]!;
+      right = last;
+    }
+    const x0 = xAt(left);
+    const x1 = xAt(right);
+    if (x0 === null || x1 === null || right === left) return x0;
+    return x0 + ((target - left) / (right - left)) * (x1 - x0);
+  }
+}
+
+type BandMedia = {
+  context: CanvasRenderingContext2D;
+  mediaSize: { width: number; height: number };
+};
+
+type BandCanvas = {
+  useMediaCoordinateSpace: (draw: (scope: BandMedia) => void) => void;
+};
+
+class SessionBandPaneView implements IPrimitivePaneView {
+  private readonly primitive: SessionBandsPrimitive;
+
+  constructor(primitive: SessionBandsPrimitive) {
+    this.primitive = primitive;
+  }
+
+  zOrder() {
+    return "bottom" as const;
+  }
+
+  renderer(): IPrimitivePaneRenderer {
+    return {
+      draw: (target) => {
+        this.paint(target as BandCanvas);
+      },
+    };
+  }
+
+  private paint(target: BandCanvas) {
+    const bands = this.primitive.bands;
+    if (bands.length === 0) return;
+    target.useMediaCoordinateSpace(({ context, mediaSize }: BandMedia) => {
+      for (const band of bands) {
+        const start = this.primitive.timeToX(band.startSec);
+        const end = this.primitive.timeToX(band.endSec);
+        if (start === null || end === null) continue;
+        const left = Math.min(start, end);
+        const right = Math.max(start, end);
+        if (right < 0 || left > mediaSize.width) continue;
+        const x = Math.max(0, left);
+        const width = Math.min(mediaSize.width, right) - x;
+        if (width < 1) continue;
+        context.save();
+        context.beginPath();
+        context.rect(x, 0, width, mediaSize.height);
+        context.clip();
+        context.fillStyle = band.color;
+        context.fillRect(x, 0, width, mediaSize.height);
+        if (width >= 42) {
+          context.fillStyle = band.labelColor;
+          context.font = "12px Geist Variable, sans-serif";
+          context.textBaseline = "top";
+          const labelWidth = context.measureText(band.name).width;
+          if (width >= labelWidth + 12) {
+            const labelX = x + Math.max(6, (width - labelWidth) / 2);
+            context.fillText(band.name, Math.min(labelX, x + width - labelWidth - 4), 28);
+          }
+        }
+        context.restore();
+      }
+    });
+  }
 }
 
 function toCandle(bar: ChartBar) {

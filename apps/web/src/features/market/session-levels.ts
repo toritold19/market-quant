@@ -19,11 +19,40 @@ export type ChartPriceLine = {
 
 export type ActivityEvent = {
   id: string;
-  timestampMs: number;
+  timestampMs: number | null;
   label: string;
   source: string;
   evidence: string[];
   tone: string;
+};
+
+export type CrossingTrack = {
+  outside: boolean;
+  crossedAtMs: number | null;
+};
+
+export type CrossingMemory = {
+  instrumentKey: string;
+  tracks: Record<string, CrossingTrack>;
+};
+
+export type ChartSessionBand = {
+  id: string;
+  name: string;
+  startSec: number;
+  endSec: number;
+  color: string;
+  labelColor: string;
+};
+
+export type SessionClock = {
+  window_id: string;
+  name: string;
+  timezone: string;
+  start_hour: number;
+  start_minute: number;
+  end_hour: number;
+  end_minute: number;
 };
 
 export const OVERLAY_TOGGLES: { id: OverlayId; label: string }[] = [
@@ -31,8 +60,8 @@ export const OVERLAY_TOGGLES: { id: OverlayId; label: string }[] = [
   { id: "london-range", label: "Londres" },
   { id: "newyork-range", label: "Nueva York" },
   { id: "opens", label: "Aperturas" },
-  { id: "daily-open", label: "Apertura diaria" },
-  { id: "previous-day", label: "Ayer" },
+  { id: "daily-open", label: "Apertura UTC" },
+  { id: "previous-day", label: "Día UTC anterior" },
   { id: "vwap", label: "VWAP" },
 ];
 
@@ -47,6 +76,12 @@ const RANGE_COLOR: Record<string, string> = {
   asia: ASIA,
   london: LONDON,
   new_york: NEW_YORK,
+};
+
+const BAND_STYLE: Record<string, { color: string; labelColor: string }> = {
+  asia: { color: "rgba(14, 78, 68, 0.42)", labelColor: "#c5ebe3" },
+  london: { color: "rgba(64, 70, 46, 0.46)", labelColor: "#e4dfc8" },
+  new_york: { color: "rgba(112, 46, 50, 0.42)", labelColor: "#f3c9c4" },
 };
 
 const DRAWABLE = new Set(["complete", "provisional"]);
@@ -94,18 +129,18 @@ export function overlayLines(snapshot: SessionSnapshot | null, enabled: readonly
   if (wanted.has("daily-open")) {
     pushLevel(lines, "daily-open", snapshot.daily?.levels, "open", {
       color: DAILY,
-      title: "Apertura diaria",
+      title: "Apertura UTC",
     });
   }
   if (wanted.has("previous-day") && snapshot.previous_day?.levels.quality === "complete") {
     pushLevel(lines, "pdh", snapshot.previous_day.levels, "high", {
       color: PREVIOUS,
-      title: "Máx. ayer",
+      title: "Máximo UTC",
       dashed: true,
     });
     pushLevel(lines, "pdl", snapshot.previous_day.levels, "low", {
       color: PREVIOUS,
-      title: "Mín. ayer",
+      title: "Mínimo UTC",
       dashed: true,
     });
   }
@@ -124,12 +159,46 @@ export function overlayLines(snapshot: SessionSnapshot | null, enabled: readonly
   return lines;
 }
 
+export function sessionBands(clocks: readonly SessionClock[], fromMs: number, toMs: number): ChartSessionBand[] {
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs < fromMs) return [];
+  const bands: ChartSessionBand[] = [];
+  const seen = new Set<string>();
+  for (const clock of clocks) {
+    const style = BAND_STYLE[clock.window_id];
+    if (!style || !validClock(clock)) continue;
+    for (let cursor = fromMs - 86_400_000 * 2; cursor <= toMs + 86_400_000 * 2; cursor += 86_400_000) {
+      const local = localDateParts(clock.timezone, cursor);
+      if (!local) continue;
+      const startMs = zonedLocalToUtcMs(clock.timezone, local, clock.start_hour, clock.start_minute);
+      const endDay = crossesMidnight(clock) ? addDays(local, 1) : local;
+      const endMs = zonedLocalToUtcMs(clock.timezone, endDay, clock.end_hour, clock.end_minute);
+      if (startMs === null || endMs === null || endMs <= startMs) continue;
+      const key = `${clock.window_id}:${startMs}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (endMs < fromMs || startMs > toMs) continue;
+      bands.push({
+        id: key,
+        name: clock.name,
+        startSec: Math.floor(startMs / 1000),
+        endSec: Math.floor(endMs / 1000),
+        color: style.color,
+        labelColor: style.labelColor,
+      });
+    }
+  }
+  return bands.sort((left, right) => left.startSec - right.startSec || left.id.localeCompare(right.id));
+}
+
 export function buildActivityEvents(input: {
   flow: MarketFlow | null;
   sessions: SessionSnapshot | null;
   price: string | null;
   priceSource: string;
-}): ActivityEvent[] {
+  instrumentKey: string;
+  nowMs: number;
+  memory: CrossingMemory | null;
+}): { events: ActivityEvent[]; memory: CrossingMemory } {
   const events: ActivityEvent[] = [];
   const flow = input.flow;
   if (flow) {
@@ -188,84 +257,147 @@ export function buildActivityEvents(input: {
       ],
       tone: "text-[#d9d6c8]",
     });
-    if (occurrence.state === "upcoming") continue;
-    pushBreakout(events, {
-      id: `${occurrence.window_id}-high`,
-      timestampMs: boundary,
-      label: `Ruptura del máximo de ${occurrence.name}`,
-      level: occurrence.levels.high,
-      quality: occurrence.levels.quality,
-      price: input.price,
-      priceSource: input.priceSource,
-      source: "rango de sesión",
-    });
-    pushBreakout(events, {
-      id: `${occurrence.window_id}-low`,
-      timestampMs: boundary,
-      label: `Ruptura del mínimo de ${occurrence.name}`,
-      level: occurrence.levels.low,
-      quality: occurrence.levels.quality,
-      price: input.price,
-      priceSource: input.priceSource,
-      source: "rango de sesión",
-      below: true,
-    });
   }
-  const previous = input.sessions?.previous_day;
-  if (previous?.levels.quality === "complete") {
-    pushBreakout(events, {
-      id: "previous-high",
-      timestampMs: previous.end_ms,
-      label: "Ruptura del máximo de ayer",
-      level: previous.levels.high,
-      quality: previous.levels.quality,
-      price: input.price,
-      priceSource: input.priceSource,
-      source: "día UTC anterior",
-    });
-    pushBreakout(events, {
-      id: "previous-low",
-      timestampMs: previous.end_ms,
-      label: "Ruptura del mínimo de ayer",
-      level: previous.levels.low,
-      quality: previous.levels.quality,
-      price: input.price,
-      priceSource: input.priceSource,
-      source: "día UTC anterior",
-      below: true,
-    });
-  }
-  return events.sort((left, right) => right.timestampMs - left.timestampMs);
+  const watched = observeCrossings(events, input);
+  return {
+    events: events.sort((left, right) => compareEvents(left, right)),
+    memory: watched,
+  };
 }
 
-function pushBreakout(
+type LevelWatch = {
+  id: string;
+  condition: string;
+  crossing: string;
+  level: string | null;
+  quality: SessionLevels["quality"];
+  below: boolean;
+  source: string;
+};
+
+function observeCrossings(
   events: ActivityEvent[],
   input: {
-    id: string;
-    timestampMs: number;
-    label: string;
-    level: string | null;
-    quality: SessionLevels["quality"];
+    sessions: SessionSnapshot | null;
     price: string | null;
     priceSource: string;
-    source: string;
-    below?: boolean;
+    instrumentKey: string;
+    nowMs: number;
+    memory: CrossingMemory | null;
   },
-) {
-  if (!DRAWABLE.has(input.quality) || input.level === null || input.price === null) return;
-  const level = Number(input.level);
-  const price = Number(input.price);
-  if (!Number.isFinite(level) || !Number.isFinite(price)) return;
-  const crossed = input.below ? price < level : price > level;
-  if (!crossed) return;
-  events.push({
-    id: `break-${input.id}`,
-    timestampMs: input.timestampMs,
-    label: input.label,
-    source: input.source,
-    evidence: [`nivel ${input.level}`, `precio ${input.price}`, `origen ${input.priceSource}`],
-    tone: input.below ? "text-[#b5524c]" : "text-[#3d9b86]",
-  });
+): CrossingMemory {
+  const previous = input.memory?.instrumentKey === input.instrumentKey ? input.memory.tracks : {};
+  const next: Record<string, CrossingTrack> = {};
+  for (const watch of levelWatches(input.sessions)) {
+    if (!DRAWABLE.has(watch.quality) || watch.level === null || input.price === null) continue;
+    const level = Number(watch.level);
+    const price = Number(input.price);
+    if (!Number.isFinite(level) || !Number.isFinite(price) || !Number.isFinite(input.nowMs)) continue;
+    const outside = watch.below ? price < level : price > level;
+    const prior = previous[watch.id];
+    const tone = watch.below ? "text-[#b5524c]" : "text-[#3d9b86]";
+    const evidence = [`nivel ${watch.level}`, `precio ${input.price}`, `origen ${input.priceSource}`];
+    if (!prior) {
+      next[watch.id] = { outside, crossedAtMs: null };
+      if (outside) {
+        events.push({
+          id: `break-${watch.id}`,
+          timestampMs: null,
+          label: watch.condition,
+          source: watch.source,
+          evidence: [...evidence, "la hora del cruce no está en los datos"],
+          tone,
+        });
+      }
+      continue;
+    }
+    if (!prior.outside && outside) {
+      next[watch.id] = { outside: true, crossedAtMs: input.nowMs };
+      events.push({
+        id: `break-${watch.id}`,
+        timestampMs: input.nowMs,
+        label: watch.crossing,
+        source: watch.source,
+        evidence: [...evidence, "cruce observado en esta lectura"],
+        tone,
+      });
+      continue;
+    }
+    if (prior.outside && outside) {
+      next[watch.id] = { outside: true, crossedAtMs: prior.crossedAtMs };
+      events.push({
+        id: `break-${watch.id}`,
+        timestampMs: prior.crossedAtMs,
+        label: prior.crossedAtMs === null ? watch.condition : watch.crossing,
+        source: watch.source,
+        evidence: [
+          ...evidence,
+          prior.crossedAtMs === null
+            ? "la hora del cruce no está en los datos"
+            : "cruce observado en esta lectura",
+        ],
+        tone,
+      });
+      continue;
+    }
+    next[watch.id] = { outside: false, crossedAtMs: null };
+  }
+  return { instrumentKey: input.instrumentKey, tracks: next };
+}
+
+function levelWatches(sessions: SessionSnapshot | null): LevelWatch[] {
+  const watches: LevelWatch[] = [];
+  for (const occurrence of sessions?.occurrences ?? []) {
+    if (occurrence.state === "upcoming") continue;
+    const id = `${occurrence.window_id}:${occurrence.start_ms}`;
+    watches.push({
+      id: `${id}:high`,
+      condition: `Precio por encima del máximo de ${occurrence.name}`,
+      crossing: `Ruptura del máximo de ${occurrence.name}`,
+      level: occurrence.levels.high,
+      quality: occurrence.levels.quality,
+      below: false,
+      source: "rango de sesión",
+    });
+    watches.push({
+      id: `${id}:low`,
+      condition: `Precio por debajo del mínimo de ${occurrence.name}`,
+      crossing: `Ruptura del mínimo de ${occurrence.name}`,
+      level: occurrence.levels.low,
+      quality: occurrence.levels.quality,
+      below: true,
+      source: "rango de sesión",
+    });
+  }
+  const previous = sessions?.previous_day;
+  if (previous) {
+    watches.push({
+      id: `previous:${previous.start_ms}:high`,
+      condition: "Precio por encima del máximo UTC",
+      crossing: "Ruptura del máximo UTC",
+      level: previous.levels.high,
+      quality: previous.levels.quality,
+      below: false,
+      source: "día UTC anterior",
+    });
+    watches.push({
+      id: `previous:${previous.start_ms}:low`,
+      condition: "Precio por debajo del mínimo UTC",
+      crossing: "Ruptura del mínimo UTC",
+      level: previous.levels.low,
+      quality: previous.levels.quality,
+      below: true,
+      source: "día UTC anterior",
+    });
+  }
+  return watches;
+}
+
+function compareEvents(left: ActivityEvent, right: ActivityEvent): number {
+  if (left.timestampMs === null && right.timestampMs === null) return left.id.localeCompare(right.id);
+  if (left.timestampMs === null) return -1;
+  if (right.timestampMs === null) return 1;
+  return right.timestampMs - left.timestampMs || left.id.localeCompare(right.id);
 }
 
 function currentOccurrences(snapshot: SessionSnapshot) {
@@ -318,4 +450,80 @@ function sideTone(side: string): string {
   if (side === "buy") return "text-[#3d9b86]";
   if (side === "sell") return "text-[#b5524c]";
   return "text-[#8a8880]";
+}
+
+type LocalDate = { year: number; month: number; day: number };
+
+function validClock(clock: SessionClock): boolean {
+  return [clock.start_hour, clock.start_minute, clock.end_hour, clock.end_minute].every(
+    (value) => Number.isInteger(value) && value >= 0,
+  );
+}
+
+function crossesMidnight(clock: SessionClock): boolean {
+  return (
+    clock.end_hour < clock.start_hour ||
+    (clock.end_hour === clock.start_hour && clock.end_minute <= clock.start_minute)
+  );
+}
+
+function addDays(date: LocalDate, days: number): LocalDate {
+  const next = new Date(Date.UTC(date.year, date.month - 1, date.day + days));
+  return { year: next.getUTCFullYear(), month: next.getUTCMonth() + 1, day: next.getUTCDate() };
+}
+
+function localDateParts(timeZone: string, utcMs: number): LocalDate | null {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date(utcMs));
+    const year = Number(parts.find((part) => part.type === "year")?.value);
+    const month = Number(parts.find((part) => part.type === "month")?.value);
+    const day = Number(parts.find((part) => part.type === "day")?.value);
+    if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+    return { year, month, day };
+  } catch {
+    return null;
+  }
+}
+
+function zonedLocalToUtcMs(timeZone: string, date: LocalDate, hour: number, minute: number): number | null {
+  const guess = Date.UTC(date.year, date.month - 1, date.day, hour, minute, 0);
+  const first = zoneOffsetMs(timeZone, guess);
+  if (first === null) return null;
+  let utc = guess - first;
+  const second = zoneOffsetMs(timeZone, utc);
+  if (second === null) return null;
+  if (second !== first) utc = guess - second;
+  return utc;
+}
+
+function zoneOffsetMs(timeZone: string, utcMs: number): number | null {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }).formatToParts(new Date(utcMs));
+    const pick = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+    const year = pick("year");
+    const month = pick("month");
+    const day = pick("day");
+    const hour = pick("hour");
+    const minute = pick("minute");
+    const second = pick("second");
+    if (![year, month, day, hour, minute, second].every(Number.isFinite)) return null;
+    const asUtc = Date.UTC(year, month - 1, day, hour, minute, second);
+    return asUtc - utcMs;
+  } catch {
+    return null;
+  }
 }

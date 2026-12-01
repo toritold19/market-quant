@@ -37,11 +37,12 @@ export function OverviewStrip({
   return (
     <section
       aria-label="Resumen"
-      className="grid gap-2 border-b border-white/10 px-3 py-2 text-xs sm:grid-cols-2 xl:grid-cols-6"
+      className="grid gap-2 border-b border-white/10 px-3 py-2 text-xs sm:grid-cols-2 xl:grid-cols-7"
     >
       <Metric label="24h" value={dailyChange ? formatPercent(dailyChange) : "—"} />
-      <Metric label="Máximo del día" value={levelText(daily?.high, daily?.quality, priceDecimals)} />
-      <Metric label="Mínimo del día" value={levelText(daily?.low, daily?.quality, priceDecimals)} />
+      <Metric label="Apertura UTC" value={levelText(daily?.open, daily?.quality, priceDecimals)} />
+      <Metric label="Máximo UTC" value={levelText(daily?.high, daily?.quality, priceDecimals)} />
+      <Metric label="Mínimo UTC" value={levelText(daily?.low, daily?.quality, priceDecimals)} />
       <Metric
         label="Sesión"
         value={active ? `${active.name} · ${STATE_LABEL[active.state]}` : "ninguna activa"}
@@ -101,7 +102,8 @@ export function SessionBoard({
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-xs font-medium tracking-wide uppercase">Sesiones analíticas</h2>
         <p className="text-[11px] text-[#8a8880]">
-          No son el horario del exchange. Lighter: {snapshot.exchange_availability.status}.
+          Fuente: {snapshot.source_resolution ? `velas ${snapshot.source_resolution}` : "sin velas"}.{" "}
+          {snapshot.source_note} Lighter: {snapshot.exchange_availability.status}.
         </p>
       </div>
       {ids.length === 0 ? (
@@ -120,6 +122,7 @@ export function SessionBoard({
           ))}
         </div>
       )}
+      {expanded ? <UtcDayLevels snapshot={snapshot} priceDecimals={priceDecimals} /> : null}
     </section>
   );
 }
@@ -193,6 +196,9 @@ function SessionCard({
         <Level term="Volumen" value={primary.levels.volume ? formatPrice(primary.levels.volume, sizeDecimals) : "—"} />
         <Level term="VWAP" value={vwapText(primary, priceDecimals)} />
       </dl>
+      {gapText(primary.levels) ? (
+        <p className="mt-1 text-[10px] text-[#8a8880]">{gapText(primary.levels)}</p>
+      ) : null}
       {expanded ? (
         <p className="mt-1 text-[10px] text-[#8a8880]">
           {formatInZone(primary.start_ms, primary.timezone)} – {formatInZone(primary.end_ms, primary.timezone)}{" "}
@@ -237,7 +243,9 @@ function Metric({ label, value }: { label: string; value: string }) {
 function levelText(value: string | null | undefined, quality: SessionQuality | undefined, decimals: number): string {
   if (!value || !quality || quality === "unavailable") return "no disponible";
   const shown = formatPrice(value, decimals);
-  return quality === "partial" ? `${shown} · parcial` : shown;
+  if (quality === "partial") return `${shown} · parcial`;
+  if (quality === "provisional") return `${shown} · provisional`;
+  return shown;
 }
 
 function money(value: string | null, decimals: number): string {
@@ -252,7 +260,7 @@ function rangeText(occurrence: SessionOccurrence, decimals: number): string {
 
 function shownNote(note: string | null, quality: SessionQuality): string | null {
   if (!note) return null;
-  if ((quality === "complete" || quality === "provisional") && note.startsWith("El VWAP")) return null;
+  if (quality === "complete" && !note.includes("aproximación") && !note.includes("Faltan")) return null;
   return note;
 }
 
@@ -268,6 +276,44 @@ function vwapText(occurrence: SessionOccurrence, decimals: number): string {
   if (occurrence.levels.vwap_basis === "candle_approximation") return `${price} aprox.`;
   if (occurrence.levels.vwap_basis === "trade") return `${price} operaciones`;
   return price;
+}
+
+function UtcDayLevels({ snapshot, priceDecimals }: { snapshot: SessionSnapshot; priceDecimals: number }) {
+  const daily = snapshot.daily?.levels;
+  const previous = snapshot.previous_day?.levels;
+  return (
+    <div className="mt-2 grid gap-2 lg:grid-cols-2">
+      <article className="border border-white/10 px-2 py-1.5" aria-label="Día UTC">
+        <h3 className="text-sm">Día UTC</h3>
+        <p className="text-[10px] text-[#8a8880]">Límites del calendario UTC. No es el día de un futuro de oro.</p>
+        <dl className="mt-1 grid grid-cols-3 gap-2 text-[11px]">
+          <Level term="Apertura UTC" value={levelText(daily?.open, daily?.quality, priceDecimals)} />
+          <Level term="Máximo UTC" value={levelText(daily?.high, daily?.quality, priceDecimals)} />
+          <Level term="Mínimo UTC" value={levelText(daily?.low, daily?.quality, priceDecimals)} />
+        </dl>
+        {gapText(daily) ? <p className="mt-1 text-[10px] text-[#8a8880]">{gapText(daily)}</p> : null}
+      </article>
+      <article className="border border-white/10 px-2 py-1.5" aria-label="Día UTC anterior">
+        <h3 className="text-sm">Día UTC anterior</h3>
+        <p className="text-[10px] text-[#8a8880]">
+          {previous ? QUALITY_LABEL[previous.quality] : "no disponible"}
+          {previous?.vwap_basis === "candle_approximation" ? " · VWAP aproximado por velas" : ""}
+        </p>
+        <dl className="mt-1 grid grid-cols-2 gap-2 text-[11px]">
+          <Level term="Máximo UTC" value={levelText(previous?.high, previous?.quality, priceDecimals)} />
+          <Level term="Mínimo UTC" value={levelText(previous?.low, previous?.quality, priceDecimals)} />
+        </dl>
+        {gapText(previous) ? <p className="mt-1 text-[10px] text-[#8a8880]">{gapText(previous)}</p> : null}
+      </article>
+    </div>
+  );
+}
+
+function gapText(levels: SessionOccurrence["levels"] | null | undefined): string | null {
+  if (!levels || levels.buckets_expected <= 0) return null;
+  const missing = levels.buckets_expected - levels.buckets_present;
+  if (missing <= 0) return null;
+  return `Faltan ${missing} velas de ${levels.buckets_expected}.`;
 }
 
 function uniqueIds(occurrences: SessionOccurrence[]): string[] {

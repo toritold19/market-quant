@@ -237,7 +237,15 @@ export type SessionSnapshot = {
     label: string;
     kind: "analytical";
     source: string;
-    windows: { window_id: string; name: string; timezone: string }[];
+    windows: {
+      window_id: string;
+      name: string;
+      timezone: string;
+      start_hour: number;
+      start_minute: number;
+      end_hour: number;
+      end_minute: number;
+    }[];
   } | null;
   source_resolution: string | null;
   source_note: string;

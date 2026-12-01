@@ -1,6 +1,6 @@
 """Analytical session boundaries and candle levels."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -100,6 +100,35 @@ def _named(snapshot: SessionSnapshot, window_id: str, state: str) -> SessionOccu
     return next(
         item for item in snapshot.occurrences if item.window_id == window_id and item.state == state
     )
+
+
+def test_tokyo_opens_at_nine_local_and_does_not_shift_for_daylight_saving() -> None:
+    asia = next(window for window in FX_CASH_PROFILE.windows if window.window_id == "asia")
+    assert asia.timezone == "Asia/Tokyo"
+    assert (asia.start_hour, asia.start_minute, asia.end_hour, asia.end_minute) == (9, 0, 18, 0)
+    winter_day = datetime(2026, 1, 15, tzinfo=ZoneInfo("Asia/Tokyo")).date()
+    summer_day = datetime(2026, 7, 15, tzinfo=ZoneInfo("Asia/Tokyo")).date()
+    winter = window_bounds(asia, winter_day)
+    summer = window_bounds(asia, summer_day)
+    winter_open = datetime(2026, 1, 15, 9, tzinfo=ZoneInfo("Asia/Tokyo"))
+    winter_close = datetime(2026, 1, 15, 18, tzinfo=ZoneInfo("Asia/Tokyo"))
+    summer_open = datetime(2026, 7, 15, 9, tzinfo=ZoneInfo("Asia/Tokyo"))
+    summer_close = datetime(2026, 7, 15, 18, tzinfo=ZoneInfo("Asia/Tokyo"))
+    assert winter == (
+        int(winter_open.timestamp() * 1000),
+        int(winter_close.timestamp() * 1000),
+    )
+    assert summer == (
+        int(summer_open.timestamp() * 1000),
+        int(summer_close.timestamp() * 1000),
+    )
+    assert winter_open.utcoffset() == summer_open.utcoffset() == timedelta(hours=9)
+    assert winter[0] == int(datetime(2026, 1, 15, 0, tzinfo=UTC).timestamp() * 1000)
+    assert winter[1] == int(datetime(2026, 1, 15, 9, tzinfo=UTC).timestamp() * 1000)
+    assert summer[0] == int(datetime(2026, 7, 15, 0, tzinfo=UTC).timestamp() * 1000)
+    assert summer[1] == int(datetime(2026, 7, 15, 9, tzinfo=UTC).timestamp() * 1000)
+    assert winter[1] - winter[0] == 9 * 3_600_000
+    assert summer[1] - summer[0] == 9 * 3_600_000
 
 
 def test_default_windows_follow_local_time_across_dst() -> None:
@@ -335,7 +364,8 @@ def test_rollover_keeps_sessions_on_their_own_instrument() -> None:
 
 
 def test_outside_every_window_the_perpetual_stays_listed_active() -> None:
-    now = datetime(2026, 1, 15, 2, 0, tzinfo=UTC)
+    # 23:00 UTC sits after the New York close and before the next Tokyo open.
+    now = datetime(2026, 1, 15, 23, 0, tzinfo=UTC)
     stamp = int(now.timestamp() * 1000)
     snapshot = build_session_snapshot(_instrument(), [], now_ms=stamp, resolution="15m")
     assert snapshot.exchange_availability.status == "active"
