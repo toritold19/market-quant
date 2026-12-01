@@ -2,15 +2,64 @@ import type { Instrument } from "@/types/market";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+/**
+ * Pick the initial instrument without comparing volumes denominated in
+ * different quote assets.
+ *
+ * `daily_quote_volume` is the quote asset identified by `quote_asset_id`.
+ * Lighter's order book details do not include a verified USD-equivalent
+ * volume, so cross-quote amounts are not ranked against each other. Volumes
+ * are compared only inside one `(exchange, quote_asset_id)` group. The group
+ * with the most instruments is used; equal-sized groups break the tie by
+ * quote asset id, not by volume. Instruments with no quote asset id are not
+ * volume-ranked.
+ */
 export function chooseInitialInstrument(instruments: Instrument[]): Instrument | null {
   if (instruments.length === 0) return null;
+  const groups = new Map<string, Instrument[]>();
+  const ungrouped: Instrument[] = [];
+  for (const instrument of instruments) {
+    const key = quoteGroupKey(instrument);
+    if (key === null) {
+      ungrouped.push(instrument);
+      continue;
+    }
+    const group = groups.get(key) ?? [];
+    group.push(instrument);
+    groups.set(key, group);
+  }
+  const grouped = [...groups.entries()];
+  if (grouped.length === 0) {
+    return [...ungrouped].sort(byIdentity)[0] ?? null;
+  }
+  grouped.sort((left, right) => {
+    if (right[1].length !== left[1].length) return right[1].length - left[1].length;
+    const byQuote = (left[1][0]?.quote_asset_id ?? 0) - (right[1][0]?.quote_asset_id ?? 0);
+    if (byQuote !== 0) return byQuote;
+    return left[0].localeCompare(right[0]);
+  });
+  return highestVolume(grouped[0][1]);
+}
+
+function quoteGroupKey(instrument: Instrument): string | null {
+  const quote = instrument.quote_asset_id;
+  if (quote === null || quote === undefined || !Number.isInteger(quote)) return null;
+  return `${instrument.exchange}:${quote}`;
+}
+
+function highestVolume(instruments: Instrument[]): Instrument | null {
   return [...instruments].sort((left, right) => {
     const byVolume = compareDecimalDesc(left.daily_quote_volume, right.daily_quote_volume);
     if (byVolume !== 0) return byVolume;
-    const bySymbol = left.symbol.localeCompare(right.symbol);
-    if (bySymbol !== 0) return bySymbol;
-    return left.market_id - right.market_id;
+    return byIdentity(left, right);
   })[0] ?? null;
+}
+
+function byIdentity(left: Instrument, right: Instrument): number {
+  const bySymbol = left.symbol.localeCompare(right.symbol);
+  if (bySymbol !== 0) return bySymbol;
+  if (left.market_id !== right.market_id) return left.market_id - right.market_id;
+  return left.exchange.localeCompare(right.exchange);
 }
 
 export function formatPrice(value: string, decimals: number): string {

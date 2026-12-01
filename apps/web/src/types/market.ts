@@ -12,6 +12,7 @@ export type Instrument = {
   status: string;
   price_decimals: number;
   size_decimals: number;
+  quote_asset_id?: number | null;
   min_base_amount: string;
   min_quote_amount: string;
   last_trade_price: string | null;

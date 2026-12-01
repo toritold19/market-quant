@@ -6,7 +6,7 @@ This milestone is the read-only console for one Lighter instrument at a time: di
 
 Add a depth and trades panel for the same selected instrument.
 
-The order book and trade channels are already documented (`order_book/{market_id}`, `trade/{market_id}`). The live hub can subscribe to those channels beside the candle channel, with nonce checks on book deltas and a resubscribe when `begin_nonce` does not match. The chart stays on the candle stream. Still no orders.
+The order book and trade channels are already documented (`order_book/{market_id}`, `trade/{market_id}`). The live hub can subscribe to those channels beside the candle channel, with nonce checks on book deltas and a resubscribe when `begin_nonce` does not match. The chart stays on the candle stream. The headline already has a separate last-trade field, so trade prints can fill it without replacing candle close. Still no orders.
 
 ## After that
 

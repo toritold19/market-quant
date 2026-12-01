@@ -25,6 +25,7 @@ async def health(request: Request) -> dict[str, object]:
             "stream": state,
             "detail": hub.last_error,
             "subscriptions": hub.subscription_count,
+            "confirmed_subscriptions": hub.confirmed_subscription_count,
             "instruments_loaded": catalog.loaded,
         },
     }
@@ -51,6 +52,7 @@ async def list_instruments(
 ) -> list[Instrument]:
     _require_exchange(exchange)
     instruments: list[Instrument] = await request.app.state.catalog.list_instruments(
+        exchange=exchange,
         status=status or None,
         include_hidden=include_hidden,
     )
@@ -64,7 +66,7 @@ async def get_instrument(
     exchange: str = Query(default=EXCHANGE_ID),
 ) -> Instrument:
     _require_exchange(exchange)
-    instrument: Instrument | None = await request.app.state.catalog.get(market_id)
+    instrument: Instrument | None = await request.app.state.catalog.get(exchange, market_id)
     if instrument is None:
         raise AppError(f"No instrument with market id {market_id}", status_code=404)
     return instrument
@@ -85,6 +87,7 @@ async def get_candles(
     resolved_limit = limit if limit is not None else settings.candle_default_limit
     resolved_limit = min(resolved_limit, settings.candle_max_limit)
     candles: list[Candle] = await request.app.state.history.get_candles(
+        exchange,
         market_id,
         resolution,
         resolved_limit,
@@ -107,7 +110,10 @@ async def market_stream(websocket: WebSocket) -> None:
                 continue
             if isinstance(command, SubscribeCommand):
                 try:
-                    known = await websocket.app.state.catalog.get(command.market_id)
+                    known = await websocket.app.state.catalog.get(
+                        command.exchange,
+                        command.market_id,
+                    )
                 except AppError as exc:
                     await websocket.send_text(_error_text(exc.message))
                     continue
@@ -116,7 +122,12 @@ async def market_stream(websocket: WebSocket) -> None:
                         _error_text(f"No instrument with market id {command.market_id}")
                     )
                     continue
-                await hub.subscribe(websocket, command.market_id, command.resolution)
+                await hub.subscribe(
+                    websocket,
+                    command.exchange,
+                    command.market_id,
+                    command.resolution,
+                )
             else:
                 await hub.unsubscribe(websocket)
     except WebSocketDisconnect:

@@ -31,7 +31,7 @@ OFFICIAL_SUBSCRIBE = """
 
 def test_official_subscribe_snapshot_normalizes() -> None:
     parsed = parse_lighter_message(loads_decimal(OFFICIAL_SUBSCRIBE))
-    assert parsed.kind == "candle"
+    assert parsed.kind == "subscribed"
     assert parsed.market_id == 0
     assert parsed.resolution == "1m"
     assert len(parsed.candles) == 1
@@ -44,6 +44,40 @@ def test_official_subscribe_snapshot_normalizes() -> None:
     assert dumped["last_trade_id"] == 19694821240
     assert candle.open_time == datetime.fromtimestamp(1778500800000 / 1000, tz=UTC)
     assert dumped["open_time"].endswith("Z")
+
+
+def test_subscribe_ack_without_candles_is_still_an_ack() -> None:
+    parsed = parse_lighter_message({"type": "subscribed/candle", "channel": "candle:3:1m"})
+    assert parsed.kind == "subscribed"
+    assert parsed.market_id == 3
+    assert parsed.resolution == "1m"
+    assert parsed.candles == ()
+
+
+def test_update_is_not_a_subscription_ack() -> None:
+    parsed = parse_lighter_message(
+        {
+            "type": "update/candle",
+            "channel": "candle:4:1m",
+            "candles": [
+                {"t": 60_000, "o": "1", "h": "1", "l": "1", "c": "1", "v": "1", "V": "1"},
+            ],
+        }
+    )
+    assert parsed.kind == "candle"
+
+
+def test_error_channel_identifies_the_subscription() -> None:
+    parsed = parse_lighter_message(
+        {"error": {"code": 400, "message": "invalid channel"}, "channel": "candle/4/1m"}
+    )
+    assert parsed.kind == "error"
+    assert parsed.detail == "invalid channel"
+    assert parsed.market_id == 4
+    assert parsed.resolution == "1m"
+    unscoped = parse_lighter_message({"error": {"code": 400, "message": "invalid channel"}})
+    assert unscoped.market_id is None
+    assert unscoped.resolution is None
 
 
 def test_rollover_update_is_sorted_oldest_first() -> None:

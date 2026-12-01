@@ -30,6 +30,13 @@ def filter_instruments(
 
 
 class InstrumentCatalog:
+    """Caches instruments keyed by ``(exchange, market_id)``.
+
+    Market ids are only unique inside one exchange. A later record with the
+    same key replaces the earlier one. Loading still uses the single configured
+    provider; the key leaves room for another provider's rows without a collision.
+    """
+
     def __init__(self, provider: MarketDataProvider, ttl_seconds: int) -> None:
         self._provider = provider
         self._ttl_seconds = ttl_seconds
@@ -45,19 +52,22 @@ class InstrumentCatalog:
     async def list_instruments(
         self,
         *,
+        exchange: str | None = None,
         status: str | None = None,
         include_hidden: bool = False,
     ) -> list[Instrument]:
         items = await self._load()
+        if exchange is not None:
+            items = [item for item in items if item.exchange == exchange]
         return filter_instruments(items, status=status, include_hidden=include_hidden)
 
-    async def get(self, market_id: int) -> Instrument | None:
+    async def get(self, exchange: str, market_id: int) -> Instrument | None:
         items = await self._load()
-        found = _find(items, market_id)
+        found = _find(items, exchange, market_id)
         if found is not None:
             return found
         items = await self._load(force=True)
-        return _find(items, market_id)
+        return _find(items, exchange, market_id)
 
     async def _load(self, *, force: bool = False) -> list[Instrument]:
         async with self._lock:
@@ -79,12 +89,37 @@ class InstrumentCatalog:
                     )
                     return list(self._items)
                 raise
-            self._items = items
+            stored = _index(items)
+            self._items = stored
             self._loaded_at = time.monotonic()
             self.last_error = None
-            logger.info("Discovered %s instruments from %s", len(items), self._provider.exchange_id)
-            return list(items)
+            logger.info(
+                "Discovered %s instruments from %s",
+                len(stored),
+                self._provider.exchange_id,
+            )
+            return list(stored)
 
 
-def _find(items: list[Instrument], market_id: int) -> Instrument | None:
-    return next((item for item in items if item.market_id == market_id), None)
+def _index(items: list[Instrument]) -> list[Instrument]:
+    by_key: dict[tuple[str, int], Instrument] = {}
+    order: list[tuple[str, int]] = []
+    for item in items:
+        key = (item.exchange, item.market_id)
+        if key in by_key:
+            logger.warning(
+                "Duplicate instrument %s:%s; keeping the later record",
+                item.exchange,
+                item.market_id,
+            )
+        else:
+            order.append(key)
+        by_key[key] = item
+    return [by_key[key] for key in order]
+
+
+def _find(items: list[Instrument], exchange: str, market_id: int) -> Instrument | None:
+    return next(
+        (item for item in items if item.exchange == exchange and item.market_id == market_id),
+        None,
+    )

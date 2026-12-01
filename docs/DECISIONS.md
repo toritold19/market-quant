@@ -32,6 +32,26 @@ Lighter closes a client that sends no frame for 2 minutes. WebSocket ping frames
 
 The histogram uses `v`, the base-token volume. Quote volume stays on the normalized candle for later use.
 
+## Candle requests sit on timeframe boundaries
+
+Lighter documents `start_timestamp` as inclusive and caps a response at 500 candles. `count_back` is a hint when the start is 0; an explicit range takes precedence and is not a strict length. The end bound is not documented as inclusive or exclusive. The requested window therefore starts on the open of the oldest bucket and ends on the next boundary after the bucket that contains "now", which keeps the in-progress candle inside the range. Candles outside that window are dropped. Missing opens are not invented.
+
+## A subscription is confirmed by `subscribed/candle`
+
+Writing a subscribe frame does not make the channel active. The exchange acknowledgement does. An update before that acknowledgement is ignored. An error that names the channel, or an error while one subscribe is the only unacked request, removes it. With several unacked subscribes and no channel on the error, none of them is marked confirmed and none is guessed.
+
+## One queue per browser
+
+Fan-out used to await each browser send before moving to the next client. A stalled send now blocks only that client's task. The queue holds 32 messages and drops the oldest when it is full, so a stuck tab cannot grow memory without a bound.
+
+## Last trade and candle close stay separate
+
+The headline can show a last-trade price, the latest candle close, or the discovery snapshot. They are different fields. The trade channel is not subscribed, so the live last-trade field is empty and the candle close is what moves. The snapshot from `orderBookDetails` is only the value shown before the first candle.
+
+## Quote volume is grouped by quote asset
+
+`daily_quote_token_volume` is denominated in `quote_asset_id`. There is no verified USD volume on this payload, so the initial selection never sorts those numbers across quote assets.
+
 ## No trading surface
 
 There is no order endpoint, signer, key, or wallet client. The dependency set is the read path only.

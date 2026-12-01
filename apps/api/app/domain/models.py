@@ -31,8 +31,20 @@ class Instrument(BaseModel):
     size_decimals: int = Field(ge=0)
     min_base_amount: DecimalJson
     min_quote_amount: DecimalJson
-    last_trade_price: DecimalJson | None = None
-    daily_quote_volume: DecimalJson | None = None
+    last_trade_price: DecimalJson | None = Field(
+        default=None,
+        description=(
+            "Last trade price from instrument discovery. Independent of candle close. "
+            "Not updated from the candle stream."
+        ),
+    )
+    daily_quote_volume: DecimalJson | None = Field(
+        default=None,
+        description=(
+            "Daily volume in the quote asset identified by quote_asset_id. "
+            "Not a USD amount, and not comparable across quote assets."
+        ),
+    )
     daily_base_volume: DecimalJson | None = None
     daily_price_change: DecimalJson | None = None
     hidden: bool = False
@@ -49,7 +61,9 @@ class Candle(BaseModel):
     open: DecimalJson
     high: DecimalJson
     low: DecimalJson
-    close: DecimalJson
+    close: DecimalJson = Field(
+        description="Candle close. This is not a last-trade price and is not copied into one.",
+    )
     base_volume: DecimalJson
     quote_volume: DecimalJson
     last_trade_id: int | None = None
