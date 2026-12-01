@@ -35,7 +35,9 @@ export function MarketDashboard() {
 
   const chartRef = useRef<CandleChartHandle>(null);
   const socketRef = useRef<MarketSocket | null>(null);
-  const sessionRef = useRef(createMarketSession());
+  // Owned by the socket effect below. A session created during render stays
+  // disposed after StrictMode replays that effect's cleanup, and history is dropped.
+  const sessionRef = useRef<ReturnType<typeof createMarketSession> | null>(null);
   const instrumentIdRef = useRef<number | null>(instrumentId);
   const resolutionRef = useRef(resolution);
   const reloadRef = useRef<() => void>(() => {});
@@ -47,7 +49,8 @@ export function MarketDashboard() {
   const resolutions = exchange?.resolutions ?? [];
 
   useEffect(() => {
-    const session = sessionRef.current;
+    const session = createMarketSession();
+    sessionRef.current = session;
     const socket = openMarketSocket({
       onStatus: setFeed,
       onCandle: (candle) => {
@@ -64,6 +67,7 @@ export function MarketDashboard() {
       session.dispose();
       socket.close();
       socketRef.current = null;
+      if (sessionRef.current === session) sessionRef.current = null;
     };
   }, []);
 
@@ -122,13 +126,13 @@ export function MarketDashboard() {
   }, [exchangeId, catalogAttempt]);
 
   useEffect(() => {
-    if (instrumentId === null) {
-      sessionRef.current.clear();
+    const session = sessionRef.current;
+    if (!session || instrumentId === null) {
+      session?.clear();
       return;
     }
     const marketId = instrumentId;
     const priceDecimals = instrument?.price_decimals ?? 2;
-    const session = sessionRef.current;
     const { requestId, switched } = session.select({
       exchange: exchangeId,
       marketId,

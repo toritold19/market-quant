@@ -1,4 +1,4 @@
-import { useImperativeHandle, type Ref } from "react";
+import { StrictMode, useImperativeHandle, type Ref } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -161,6 +161,42 @@ describe("market dashboard races", () => {
       JSON.stringify({ type: "candle", candle: candle("5m", 360_000, "9") }),
     );
     expect(chartEvents.some((event) => event.times[0] === 360)).toBe(false);
+  });
+
+  it("applies candle history after StrictMode replays the socket effect", async () => {
+    const waiting = new Map<string, Array<(candles: Candle[]) => void>>();
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.stubGlobal("fetch", (input: string) => {
+      const path = String(input);
+      if (path.startsWith("/api/exchanges")) {
+        return json([{ id: "lighter", name: "Lighter", resolutions: ["1m", "5m"] }]);
+      }
+      if (path.startsWith("/api/instruments")) return json([instrument()]);
+      if (path.startsWith("/api/candles")) {
+        const url = new URL(path, "http://test");
+        const key = `${url.searchParams.get("market_id")}:${url.searchParams.get("resolution")}`;
+        return new Promise((resolve) => {
+          const pending = waiting.get(key) ?? [];
+          pending.push((candles) => resolve(jsonBody(candles)));
+          waiting.set(key, pending);
+        });
+      }
+      return json([]);
+    });
+
+    render(
+      <StrictMode>
+        <MarketDashboard />
+      </StrictMode>,
+    );
+    await waitFor(() => expect(waiting.get("1:1m")?.length).toBeGreaterThan(0));
+    for (const resolve of waiting.get("1:1m") ?? []) {
+      resolve([candle("1m", 60_000, "1")]);
+    }
+
+    await waitFor(() => expect(chartEvents.some((event) => event.type === "set")).toBe(true));
+    expect(screen.queryByText("Loading candles")).not.toBeInTheDocument();
+    expect(chartEvents.filter((event) => event.type === "set").at(-1)?.times).toEqual([60]);
   });
 });
 
