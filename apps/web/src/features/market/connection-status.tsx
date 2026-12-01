@@ -1,17 +1,17 @@
 import type { FeedStatus } from "@/types/market";
 
 const LABEL: Record<FeedStatus["connection"], string> = {
-  connecting: "Connecting",
-  connected: "Live",
-  reconnecting: "Reconnecting",
-  disconnected: "Disconnected",
+  connecting: "conectando",
+  connected: "conectado",
+  reconnecting: "reconectando",
+  disconnected: "desconectado",
 };
 
 const DOT: Record<FeedStatus["connection"], string> = {
-  connecting: "bg-amber-300",
-  connected: "bg-[#2fad90]",
-  reconnecting: "bg-amber-300",
-  disconnected: "bg-[#d4655b]",
+  connecting: "bg-[#8a8880]",
+  connected: "bg-[#d5d4ce]",
+  reconnecting: "bg-[#d4a35b]",
+  disconnected: "bg-[#8a8880]",
 };
 
 export function ConnectionStatus({ status }: { status: FeedStatus }) {

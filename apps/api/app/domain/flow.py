@@ -147,6 +147,10 @@ class AbsorptionEvent(BaseModel):
     aggressive_quantity: DecimalJson
     other_quantity: DecimalJson
     price_progress: DecimalJson
+    started_ms: int
+    ended_ms: int
+    price_low: DecimalJson
+    price_high: DecimalJson
     evidence: list[str]
 
 
@@ -163,6 +167,16 @@ class CvdPoint(BaseModel):
 
     timestamp_ms: int
     cvd: DecimalJson
+
+
+class RecentTrade(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    trade_id: str
+    timestamp_ms: int
+    price: DecimalJson
+    quantity: DecimalJson
+    aggressor_side: Literal["buy", "sell", "unknown"]
 
 
 class DeltaReading(BaseModel):
@@ -194,6 +208,7 @@ class MarketFlow(BaseModel):
     sweeps: Sweeps
     absorption: Absorption
     delta: DeltaReading
+    recent_trades: list[RecentTrade] = Field(default_factory=list)
 
 
 class MarketFlowState:
@@ -255,6 +270,7 @@ def _compute(
         sweeps=_sweeps(engine, trades, samples, now_ms, config, feed),
         absorption=_absorption(engine, trades, samples, now_ms, config, feed),
         delta=_delta(engine, trades, now_ms, config, feed),
+        recent_trades=_recent_trades(trades, feed),
     )
 
 
@@ -655,6 +671,25 @@ def _absorption_event(
     end_ms: int,
     config: FlowConfig,
 ) -> AbsorptionEvent | None:
+    """One candidate for the window, or none.
+
+    Confirmed requires every one of these, from the prints and the book:
+
+    - at least ``absorption_min_trades`` prints with a known side
+    - that side is at least ``absorption_dominant_ratio`` of known-side quantity
+    - no print in the window has an unknown side
+    - price range over the lowest price stays within ``absorption_max_progress``
+    - a book sample at or before the first print and another at or after the last
+    - opposing resting size falls between those samples
+    - the fall is greater than zero and no larger than the aggressive base quantity
+
+    A fall larger than the executed size can be cancellation. That stays potential.
+    A missing or unbracketed book stays potential. A book that does not fall is
+    not absorption. ``start_ms`` and ``end_ms`` bound the candidate window; the
+    book comparison uses the print timestamps inside it.
+    """
+
+    del start_ms, end_ms
     known = [trade for trade in trades if trade.aggressor_side != AggressorSide.UNKNOWN]
     if len(known) < config.absorption_min_trades:
         return None
@@ -675,26 +710,32 @@ def _absorption_event(
         return None
     prices = [trade.price for trade in known]
     low = min(prices)
+    high = max(prices)
     if low <= 0:
         return None
-    progress = (max(prices) - low) / low
+    progress = (high - low) / low
     if progress > config.absorption_max_progress:
         return None
     unknown = len(trades) - len(known)
+    span = config.liquidity_ranges[0] if config.liquidity_ranges else Decimal("0.001")
+    book_note, verdict = _absorption_book(known, samples, side, span, dominant)
+    if verdict == "flat":
+        return None
     evidence = [
         f"aggressive {side} base quantity {dominant}",
         f"opposing aggressive base quantity {other}",
         f"price range over the first price {progress}",
         f"progress limit {config.absorption_max_progress}",
+        f"known-side trades {len(known)}",
         f"trades with an unknown side {unknown}",
+        book_note,
     ]
-    span = config.liquidity_ranges[0] if config.liquidity_ranges else Decimal("0.001")
-    book_note, observed, absorbed = _absorption_book(samples, start_ms, end_ms, side, span)
-    if observed and not absorbed:
-        return None
-    evidence.append(book_note)
-    confirmed = observed and absorbed and unknown == 0
-    if observed and absorbed and unknown:
+    confirmed = verdict == "attributed" and unknown == 0
+    if verdict == "unattributed":
+        evidence.append("resting drop exceeds executed size, so this stays potential")
+    elif verdict == "unobserved":
+        evidence.append("the book was not time-aligned, so this stays potential")
+    elif unknown:
         evidence.append("side was missing on at least one print, so this stays potential")
     return AbsorptionEvent(
         kind="confirmed" if confirmed else "potential",
@@ -702,48 +743,75 @@ def _absorption_event(
         aggressive_quantity=dominant,
         other_quantity=other,
         price_progress=progress,
+        started_ms=min(trade.timestamp_ms for trade in known),
+        ended_ms=max(trade.timestamp_ms for trade in known),
+        price_low=low,
+        price_high=high,
         evidence=evidence,
     )
 
 
 def _absorption_book(
+    trades: Sequence[Trade],
     samples: tuple[BookSample, ...],
-    start_ms: int,
-    end_ms: int,
     side: Literal["buy", "sell"],
     span: Decimal,
-) -> tuple[str, bool, bool]:
-    """Return the note, whether the opposing book was observed, and whether it absorbed."""
+    aggressive_quantity: Decimal,
+) -> tuple[str, str]:
+    """Return the note and a verdict: unobserved, flat, unattributed, or attributed."""
 
-    inside = [sample for sample in samples if start_ms <= sample.timestamp_ms <= end_ms]
-    if len(inside) < 2:
-        return "opposing book was not observed inside the window", False, False
-    depths = [
-        _depth(
-            sample.asks if side == "buy" else sample.bids,
-            sample.mid_price,
-            span,
-            bid=side == "sell",
-        )
-        for sample in inside
+    first = min(trade.timestamp_ms for trade in trades)
+    last = max(trade.timestamp_ms for trade in trades)
+    before = [sample for sample in samples if sample.timestamp_ms <= first]
+    after = [sample for sample in samples if sample.timestamp_ms >= last]
+    if not before or not after:
+        return "no time-aligned book sample bracketing the prints", "unobserved"
+    earlier = before[-1]
+    later = after[0]
+    if earlier.timestamp_ms == later.timestamp_ms:
+        return "book samples do not separate the prints", "unobserved"
+    bracket = [
+        sample
+        for sample in samples
+        if earlier.timestamp_ms <= sample.timestamp_ms <= later.timestamp_ms
     ]
+    depths = [_opposing_depth(sample, side, span) for sample in bracket]
     start_depth = depths[0]
     trough = min(depths)
     end_depth = depths[-1]
-    absorbed = trough < start_depth
-    replenished = absorbed and end_depth > trough
-    if absorbed or replenished:
-        action = "replenished after decreasing" if replenished else "decreased"
-        note = (
-            f"opposing resting size {action}: start {start_depth}, "
-            f"low {trough}, end {end_depth}, range {span}"
-        )
-        return note, True, True
-    return (
-        f"opposing resting size did not absorb: start {start_depth}, low {trough}, end {end_depth}",
-        True,
-        False,
+    drop = start_depth - trough
+    note = (
+        f"opposing resting size start {start_depth}, low {trough}, end {end_depth}, "
+        f"drop {drop}, aggressive base quantity {aggressive_quantity}, range {span}, "
+        f"samples {earlier.timestamp_ms} {later.timestamp_ms}"
     )
+    if drop <= 0:
+        return f"{note}; opposing size did not decrease", "flat"
+    if drop > aggressive_quantity:
+        return f"{note}; drop exceeds executed size", "unattributed"
+    return f"{note}; drop is within executed size", "attributed"
+
+
+def _opposing_depth(sample: BookSample, side: Literal["buy", "sell"], span: Decimal) -> Decimal:
+    levels = sample.asks if side == "buy" else sample.bids
+    return _depth(levels, sample.mid_price, span, bid=side == "sell")
+
+
+def _recent_trades(trades: Sequence[Trade], feed: MetricStatus) -> list[RecentTrade]:
+    if feed not in _SHOW_NUMBERS:
+        return []
+    chosen = list(trades[-30:])
+    chosen.reverse()
+    return [
+        RecentTrade(
+            trade_id=trade.trade_id,
+            timestamp_ms=trade.timestamp_ms,
+            price=trade.price,
+            quantity=trade.quantity,
+            aggressor_side=trade.aggressor_side.value,
+        )
+        for trade in chosen
+    ]
 
 
 def _delta(

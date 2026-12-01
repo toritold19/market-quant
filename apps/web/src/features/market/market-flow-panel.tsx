@@ -11,8 +11,8 @@ import type {
   SweepEvent,
 } from "@/types/market";
 
-const BUY = "#2fad90";
-const SELL = "#d4655b";
+const BUY = "#3d9b86";
+const SELL = "#b5524c";
 
 const HINTS = {
   volume:
@@ -45,14 +45,14 @@ export function MarketFlowPanel({
   priceDecimals: number;
 }) {
   return (
-    <section aria-label="Flujo del mercado" className="border-b px-4 py-3 sm:px-6">
-      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-sm font-medium">Flujo del mercado</h2>
-        <p className="text-xs text-muted-foreground">
+    <section aria-label="Flujo del mercado" className="border-b border-white/10 px-3 py-2">
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-xs font-medium tracking-wide uppercase">Flujo del mercado</h2>
+        <p className="text-[11px] text-[#8a8880]">
           Operaciones ejecutadas, liquidez del libro y lecturas derivadas van por separado.
         </p>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
         <VolumeCard flow={flow} />
         <LargeTradeCard flow={flow} priceDecimals={priceDecimals} />
         <LiquidityCard flow={flow} priceDecimals={priceDecimals} />
@@ -162,7 +162,7 @@ function LiquidityCard({ flow, priceDecimals }: { flow: MarketFlow | null; price
       status={status}
       hint={HINTS.liquidity}
       windowLabel={tight ? `${formatRange(tight.range)} del medio` : "rango —"}
-      value={imbalance}
+      value={imbalance === null ? null : formatRatio(imbalance)}
       valueClass={signedClass(imbalance)}
       detail={imbalancePhrase(imbalance)}
       chart={<DepthChart ranges={ranges} />}
@@ -304,7 +304,12 @@ function Card({
   children?: ReactNode;
 }) {
   return (
-    <article aria-label={title} data-status={status} className="rounded-xl border bg-card/40 p-3">
+    <article
+      aria-label={title}
+      data-status={status}
+      title={hint}
+      className="min-w-0 border border-white/10 bg-[#0c0d0d] px-2 py-1.5"
+    >
       <div className="mb-2 flex items-start justify-between gap-2">
         <div>
           <h3 className="text-sm font-medium">
@@ -317,15 +322,9 @@ function Card({
         </div>
         <StatusText status={status} />
       </div>
-      <div className="flex items-end justify-between gap-3">
-        <div className="min-w-0">
-          <p className={`font-mono text-2xl leading-none tabular-nums ${valueClass ?? ""}`}>
-            {value ?? "—"}
-          </p>
-          <p className={`mt-1 text-xs ${valueClass ?? "text-muted-foreground"}`}>{detail}</p>
-        </div>
-        {chart ? <div className="w-32 shrink-0">{chart}</div> : null}
-      </div>
+      <p className={`font-mono text-sm leading-none tabular-nums ${valueClass ?? ""}`}>{value ?? "—"}</p>
+      <p className={`mt-1 text-[11px] leading-snug ${valueClass ?? "text-muted-foreground"}`}>{detail}</p>
+      {chart ? <div className="mt-1">{chart}</div> : null}
       {children ? <div className="mt-2 grid gap-1">{children}</div> : null}
     </article>
   );
@@ -338,7 +337,7 @@ function StatusText({ status }: { status: MetricStatus }) {
       : status === "stale"
         ? "text-[#d4a35b]"
         : status === "invalid"
-          ? "text-[#d4655b]"
+          ? "text-[#b5524c]"
           : "text-muted-foreground";
   return <span className={`text-[11px] tracking-wide uppercase ${tone}`}>{STATUS_LABEL[status]}</span>;
 }
@@ -349,7 +348,7 @@ function ActivityChart({ values }: { values: string[] }) {
   const path = linePoints(numbers);
   const area = `0,36 ${path} 100,36`;
   return (
-    <svg viewBox="0 0 100 36" className="h-14 w-full text-foreground" role="img" aria-label="Cantidad base por tramo">
+    <svg viewBox="0 0 100 36" className="h-8 w-full text-foreground" role="img" aria-label="Cantidad base por tramo">
       <polygon points={area} fill="currentColor" opacity="0.12" />
       <polyline fill="none" stroke="currentColor" strokeWidth="1.6" points={path} />
     </svg>
@@ -361,7 +360,7 @@ function CvdChart({ values }: { values: string[] }) {
   if (!numbers || numbers.length < 2) return null;
   const coords = coordinates(numbers);
   return (
-    <svg viewBox="0 0 100 36" className="h-14 w-full" role="img" aria-label="CVD de la sesión">
+    <svg viewBox="0 0 100 36" className="h-8 w-full" role="img" aria-label="CVD de la sesión">
       {coords.slice(1).map((point, index) => {
         const previous = coords[index];
         if (!previous) return null;
@@ -397,7 +396,7 @@ function Bars({
   if (max <= 0) return null;
   const width = 100 / drawn.length;
   return (
-    <svg viewBox="0 0 100 36" className="h-14 w-full" role="img" aria-label={label}>
+    <svg viewBox="0 0 100 36" className="h-8 w-full" role="img" aria-label={label}>
       {drawn.map((bar, index) => {
         const height = (bar.value / max) * 30;
         const x = index * width + width * 0.18;
@@ -428,7 +427,7 @@ function DepthChart({ ranges }: { ranges: DepthRange[] }) {
   if (rows.length === 0 || max <= 0) return null;
   const band = 100 / rows.length;
   return (
-    <svg viewBox="0 0 100 36" className="h-14 w-full" role="img" aria-label="Profundidad de compra y de venta">
+    <svg viewBox="0 0 100 36" className="h-8 w-full" role="img" aria-label="Profundidad de compra y de venta">
       {rows.map((row, index) => {
         const bidHeight = row.bid === null ? 0 : (row.bid / max) * 30;
         const askHeight = row.ask === null ? 0 : (row.ask / max) * 30;
@@ -495,8 +494,8 @@ function barSide(side: AggressorSide): "buy" | "sell" | "neutral" {
 }
 
 function sideClass(side: AggressorSide | "buy" | "sell"): string {
-  if (side === "buy") return "text-[#2fad90]";
-  if (side === "sell") return "text-[#d4655b]";
+  if (side === "buy") return "text-[#3d9b86]";
+  if (side === "sell") return "text-[#b5524c]";
   return "text-foreground";
 }
 
@@ -504,7 +503,7 @@ function signedClass(value: string | null): string {
   if (value === null) return "text-foreground";
   const amount = Number(value);
   if (!Number.isFinite(amount) || amount === 0) return "text-foreground";
-  return amount > 0 ? "text-[#2fad90]" : "text-[#d4655b]";
+  return amount > 0 ? "text-[#3d9b86]" : "text-[#b5524c]";
 }
 
 function latestDetail(trade: LargeTrade, priceDecimals: number): string {
@@ -512,13 +511,19 @@ function latestDetail(trade: LargeTrade, priceDecimals: number): string {
 }
 
 function sweepDetail(event: SweepEvent): string {
-  const kind = event.kind === "confirmed" ? "confirmado" : "heurístico";
+  const kind = event.kind === "confirmed" ? "confirmado" : "potencial";
   return `${kind} · ${sideWord(event.side)} · ${event.prices.length} precios`;
 }
 
 function absorptionDetail(event: AbsorptionEvent): string {
   const kind = event.kind === "confirmed" ? "confirmada" : "potencial";
   return `${kind} · ${sideWord(event.aggressive_side)} · no es una señal`;
+}
+
+function formatRatio(value: string): string {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return value;
+  return amount.toFixed(4).replace(/\.?0+$/, "");
 }
 
 function imbalancePhrase(value: string | null): string {

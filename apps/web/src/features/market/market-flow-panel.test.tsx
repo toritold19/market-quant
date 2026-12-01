@@ -95,7 +95,7 @@ describe("market flow panel", () => {
     expect(liquidity).toHaveTextContent("Compra");
     expect(liquidity).toHaveTextContent("profundidad compra 4");
     expect(screen.getByRole("img", { name: "Profundidad de compra y de venta" })).toBeInTheDocument();
-    expect(screen.getByText(/compra · 15.00/)).toHaveClass("text-[#2fad90]");
+    expect(screen.getByText(/compra · 15.00/)).toHaveClass("text-[#3d9b86]");
     expect(screen.getByRole("img", { name: "Tamaño de las operaciones grandes" })).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "CVD de la sesión" })).toBeInTheDocument();
   });

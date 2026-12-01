@@ -286,6 +286,52 @@ def test_a_price_move_without_several_prints_is_not_a_sweep() -> None:
     assert flow.sweeps.events == []
 
 
+def test_sweeps_do_not_merge_different_takers_sides_or_a_wide_gap() -> None:
+    different_takers = _state(
+        _trade("1", price="100", timestamp_ms=NOW - 300, taker="order-a"),
+        _trade("2", price="101", timestamp_ms=NOW - 200, taker="order-b"),
+    ).view(None, NOW)
+    assert [event.kind for event in different_takers.sweeps.events] == ["heuristic"]
+
+    different_sides = _state(
+        _trade("1", price="100", timestamp_ms=NOW - 300, taker="order-a"),
+        _trade(
+            "2",
+            price="101",
+            timestamp_ms=NOW - 200,
+            taker="order-a",
+            side=AggressorSide.SELL,
+        ),
+    ).view(None, NOW)
+    assert different_sides.sweeps.events == []
+
+    missing_ids = _state(
+        _trade("1", price="100", timestamp_ms=NOW - 300, taker=None),
+        _trade("2", price="101", timestamp_ms=NOW - 200, taker=None),
+    ).view(None, NOW)
+    assert len(missing_ids.sweeps.events) == 1
+    assert missing_ids.sweeps.events[0].kind == "heuristic"
+
+    single_price = _state(
+        _trade("1", price="100", timestamp_ms=NOW - 300, taker="order-a"),
+        _trade("2", price="100", timestamp_ms=NOW - 200, taker="order-a"),
+    ).view(None, NOW)
+    assert single_price.sweeps.events == []
+
+    late = _state(
+        _trade("1", price="100", timestamp_ms=NOW - 5_000, taker="order-a"),
+        _trade("2", price="101", timestamp_ms=NOW - 100, taker="order-a"),
+    ).view(None, NOW)
+    assert late.sweeps.events == []
+
+    state = _state(_trade("1", price="100", timestamp_ms=NOW - 300, taker="order-a"))
+    state.trades.accept([_trade("1", price="100", timestamp_ms=NOW - 300, taker="order-a")])
+    state.trades.accept([_trade("2", price="101", timestamp_ms=NOW - 200, taker="order-a")])
+    once = state.view(None, NOW)
+    assert once.sweeps.events[0].trade_ids == ["1", "2"]
+    assert once.recent_trades[0].trade_id == "2"
+
+
 def test_sweeps_are_unavailable_when_the_side_is_unknown() -> None:
     flow = _state(
         _trade("1", side=AggressorSide.UNKNOWN, taker=None, price="100"),
@@ -295,38 +341,67 @@ def test_sweeps_are_unavailable_when_the_side_is_unknown() -> None:
     assert flow.sweeps.events == []
 
 
-def test_absorption_is_confirmed_only_when_the_opposing_book_changes() -> None:
-    state = _state(
-        *[
-            _trade(str(index), price="100.01", quantity="1", timestamp_ms=NOW - 400 + index)
-            for index in range(4)
-        ]
-    )
-    for timestamp, size in ((NOW - 450, "10"), (NOW - 200, "4"), (NOW - 50, "8")):
-        state.note_book(_book(bid="100", ask="100.02", ask_size=size), timestamp)
-    confirmed = state.view(_book(bid="100", ask="100.02", ask_size="8"), NOW)
-    assert len(confirmed.absorption.events) == 1
-    event = confirmed.absorption.events[0]
+def _buys(quantity: str = "1") -> list[Trade]:
+    return [
+        _trade(str(index), price="100.01", quantity=quantity, timestamp_ms=NOW - 400 + index)
+        for index in range(4)
+    ]
+
+
+def test_absorption_is_confirmed_only_when_the_drop_fits_the_executed_size() -> None:
+    state = _state(*_buys())
+    state.note_book(_book(bid="100", ask="100.02", ask_size="10"), NOW - 450)
+    state.note_book(_book(bid="100", ask="100.02", ask_size="7"), NOW - 50)
+    event = state.view(_book(bid="100", ask="100.02", ask_size="7"), NOW).absorption.events[0]
     assert event.kind == "confirmed"
     assert event.aggressive_side == "buy"
-    assert any("replenished" in line or "decreased" in line for line in event.evidence)
+    assert event.aggressive_quantity == Decimal("4")
+    assert any("within executed size" in line for line in event.evidence)
 
-    unseen = _state(
-        *[
-            _trade(str(index), price="100.01", quantity="1", timestamp_ms=NOW - 400 + index)
-            for index in range(4)
-        ]
-    ).view(None, NOW)
-    assert unseen.absorption.events[0].kind == "potential"
-    assert "not observed" in unseen.absorption.events[0].evidence[-1]
+    cancel = _state(*_buys())
+    cancel.note_book(_book(bid="100", ask="100.02", ask_size="10"), NOW - 450)
+    cancel.note_book(_book(bid="100", ask="100.02", ask_size="1"), NOW - 50)
+    cancelled = cancel.view(None, NOW).absorption.events[0]
+    assert cancelled.kind == "potential"
+    assert any("exceeds executed size" in line for line in cancelled.evidence)
 
-    steady = _state(
+    sell = _state(
         *[
-            _trade(str(index), price="100.01", quantity="1", timestamp_ms=NOW - 400 + index)
+            _trade(
+                str(index),
+                price="99.99",
+                quantity="1",
+                side=AggressorSide.SELL,
+                timestamp_ms=NOW - 400 + index,
+            )
             for index in range(4)
         ]
     )
-    steady.note_book(_book(bid="100", ask="100.02", ask_size="10"), NOW - 400)
+    sell.note_book(_book(bid="99.98", ask="100", bid_size="10"), NOW - 450)
+    sell.note_book(_book(bid="99.98", ask="100", bid_size="8"), NOW - 50)
+    sold = sell.view(None, NOW).absorption.events[0]
+    assert sold.kind == "confirmed"
+    assert sold.aggressive_side == "sell"
+
+    unseen = _state(*_buys()).view(None, NOW)
+    assert unseen.absorption.events[0].kind == "potential"
+    assert any("bracketing" in line for line in unseen.absorption.events[0].evidence)
+
+    stale = _state(*_buys())
+    stale.note_book(_book(bid="100", ask="100.02", ask_size="10"), NOW - 20_000)
+    stale.note_book(_book(bid="100", ask="100.02", ask_size="1"), NOW - 10_000)
+    assert stale.view(None, NOW).absorption.events[0].kind == "potential"
+
+    mixed = _state(
+        *_buys(),
+        _trade("9", side=AggressorSide.UNKNOWN, taker=None, timestamp_ms=NOW - 80),
+    )
+    mixed.note_book(_book(bid="100", ask="100.02", ask_size="10"), NOW - 450)
+    mixed.note_book(_book(bid="100", ask="100.02", ask_size="7"), NOW - 50)
+    assert mixed.view(None, NOW).absorption.events[0].kind == "potential"
+
+    steady = _state(*_buys())
+    steady.note_book(_book(bid="100", ask="100.02", ask_size="10"), NOW - 450)
     steady.note_book(_book(bid="100", ask="100.02", ask_size="10"), NOW - 50)
     assert steady.view(None, NOW).absorption.events == []
 

@@ -144,7 +144,19 @@ export type AbsorptionEvent = {
   aggressive_quantity: string;
   other_quantity: string;
   price_progress: string;
+  started_ms?: number;
+  ended_ms?: number;
+  price_low?: string;
+  price_high?: string;
   evidence: string[];
+};
+
+export type RecentTrade = {
+  trade_id: string;
+  timestamp_ms: number;
+  price: string;
+  quantity: string;
+  aggressor_side: AggressorSide;
 };
 
 export type Absorption = {
@@ -183,4 +195,5 @@ export type MarketFlow = {
   sweeps: Sweeps;
   absorption: Absorption;
   delta: DeltaReading;
+  recent_trades?: RecentTrade[];
 };

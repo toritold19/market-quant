@@ -12,6 +12,7 @@ type Listener = {
   onCandle: (candle: Candle) => void;
   onOrderBook?: (book: OrderBookState) => void;
   onMarketFlow?: (flow: MarketFlow) => void;
+  onSubscribed?: (channel: { exchange: string; marketId: number; resolution: string }) => void;
   onResync: () => void;
   onError: (message: string) => void;
 };
@@ -141,6 +142,19 @@ function handleMessage(
   }
   if (payload.type === "error" && typeof payload.message === "string") {
     listener.onError(payload.message);
+    return;
+  }
+  if (
+    payload.type === "subscribed" &&
+    typeof payload.exchange === "string" &&
+    typeof payload.market_id === "number" &&
+    typeof payload.resolution === "string"
+  ) {
+    listener.onSubscribed?.({
+      exchange: payload.exchange,
+      marketId: payload.market_id,
+      resolution: payload.resolution,
+    });
     return;
   }
   if (payload.type === "candle" && isCandle(payload.candle)) {

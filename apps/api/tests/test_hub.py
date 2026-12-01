@@ -356,6 +356,25 @@ async def test_duplicate_subscribe_is_sent_once_and_update_does_not_confirm() ->
         assert hub.confirmed_channels == {ChannelKey("lighter", 7, "1m")}
 
 
+async def test_a_later_client_hears_an_already_confirmed_candle_channel() -> None:
+    connect = ScriptedConnect()
+    async with open_hub(connect) as hub:
+        socket = await _connected_socket(connect)
+        first = FakeClient()
+        await hub.attach(first)
+        await hub.subscribe(first, "lighter", 7, "1m")
+        socket.push(_ack(7))
+        await first.wait_messages(
+            lambda messages: any(_message_type(message) == "subscribed" for message in messages)
+        )
+        second = FakeClient()
+        await hub.attach(second)
+        await hub.subscribe(second, "lighter", 7, "1m")
+        await second.wait_messages(
+            lambda messages: any(_message_type(message) == "subscribed" for message in messages)
+        )
+
+
 async def test_instrument_change_unsubscribes_the_previous_channel() -> None:
     connect = ScriptedConnect()
     async with open_hub(connect) as hub:

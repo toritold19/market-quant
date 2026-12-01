@@ -208,6 +208,24 @@ describe("market socket", () => {
     expect(errors).toEqual(["The market service sent a market flow reading that is incomplete"]);
   });
 
+  it("reports a candle subscription only from the subscribed message", () => {
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    const channels: string[] = [];
+    openMarketSocket({
+      onStatus: () => {},
+      onCandle: () => {},
+      onSubscribed: (channel) => channels.push(`${channel.exchange}:${channel.marketId}:${channel.resolution}`),
+      onResync: () => {},
+      onError: () => {},
+    });
+    const current = FakeWebSocket.instances[0];
+    current?.receive(
+      JSON.stringify({ type: "subscribed", exchange: "lighter", market_id: 1, resolution: "1m" }),
+    );
+    current?.receive(JSON.stringify({ type: "subscribed", exchange: "lighter" }));
+    expect(channels).toEqual(["lighter:1:1m"]);
+  });
+
   it("ignores messages after close and does not reconnect a closed socket", () => {
     vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeWebSocket);

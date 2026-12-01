@@ -54,7 +54,7 @@ Volume on the flow panel is the sum of trade `size`, which is base quantity. `us
 
 ## Aggressor side is `is_maker_ask` or unknown
 
-The WebSocket reference names `is_maker_ask` and does not define it in prose. A boolean `true` is treated as maker on the ask, so the aggressor is the buyer. `false` is treated as maker on the bid, so the aggressor is the seller. Anything else is unknown. Side is not inferred from candle color or from whether price went up.
+`is_maker_ask` false is an aggressive buy and the taker id is `bid_id`. `true` is an aggressive sell and the taker id is `ask_id`. A missing value or any non-boolean stays unknown. Side is not inferred from candle color or from whether price went up. The public page at `docs.lighter.xyz` names the boolean and does not define it in prose. This mapping is the one required for the trade channel.
 
 ## Liquidity uses a live book only
 

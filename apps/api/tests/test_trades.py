@@ -107,9 +107,9 @@ def test_official_trade_update_is_parsed_without_invented_fields() -> None:
     assert trade.quantity == Decimal("0.1336")
     assert trade.notional_usd == Decimal("291.492488")
     assert trade.price * trade.quantity == trade.notional_usd
-    # is_maker_ask false: the maker is the bid, so the taker is the seller.
-    assert trade.aggressor_side == AggressorSide.SELL
-    assert trade.taker_order_id == "281476612587355"
+    # is_maker_ask false: aggressive buy, taker id is the bid.
+    assert trade.aggressor_side == AggressorSide.BUY
+    assert trade.taker_order_id == "562948334068259"
     assert trade.trade_type == "trade"
 
 
@@ -149,11 +149,26 @@ def test_unknown_side_is_not_inferred_and_notional_is_not_multiplied() -> None:
     assert by_id["3"].quantity == Decimal("1")
 
 
-def test_maker_ask_true_is_an_aggressive_buy() -> None:
-    parsed = parse_lighter_message(loads_decimal(_frame([_print("9", maker_ask=True)])))
-    trade = parsed.trades[0]
-    assert trade.aggressor_side == AggressorSide.BUY
-    assert trade.taker_order_id == "bid-1"
+def test_maker_ask_booleans_set_side_and_taker_id() -> None:
+    buy = parse_lighter_message(loads_decimal(_frame([_print("9", maker_ask=False)])))
+    sell = parse_lighter_message(loads_decimal(_frame([_print("10", maker_ask=True)])))
+    assert buy.trades[0].aggressor_side == AggressorSide.BUY
+    assert buy.trades[0].taker_order_id == "bid-1"
+    assert sell.trades[0].aggressor_side == AggressorSide.SELL
+    assert sell.trades[0].taker_order_id == "ask-1"
+
+
+def test_invalid_maker_ask_types_stay_unknown() -> None:
+    number = _print("1")
+    number["is_maker_ask"] = 1
+    null = _print("2")
+    null["is_maker_ask"] = None
+    parsed = parse_lighter_message(loads_decimal(_frame([number, null])))
+    by_id = {trade.trade_id: trade for trade in parsed.trades}
+    assert by_id["1"].aggressor_side == AggressorSide.UNKNOWN
+    assert by_id["1"].taker_order_id is None
+    assert by_id["2"].aggressor_side == AggressorSide.UNKNOWN
+    assert by_id["2"].taker_order_id is None
 
 
 def test_duplicate_trade_id_in_one_frame_is_kept_once() -> None:
@@ -194,7 +209,7 @@ def test_history_dedupes_reorders_and_isolates_markets() -> None:
     assert [trade.trade_id for trade in engine.ordered()] == ["1", "2"]
     assert engine.last_trade_price == Decimal("11")
     assert other.ordered() == []
-    assert engine.cvd == Decimal("2")
+    assert engine.cvd == Decimal("-2")
 
 
 def test_reconnect_keeps_history_and_does_not_double_count() -> None:
@@ -210,7 +225,7 @@ def test_reconnect_keeps_history_and_does_not_double_count() -> None:
     engine.confirm(2_000)
     assert engine.status == TradeFeedStatus.LIVE
     assert engine.accept(parsed.trades) == 0
-    assert engine.cvd == Decimal("3")
+    assert engine.cvd == Decimal("-3")
     assert engine.gaps == ((1_500, 2_000),)
 
 

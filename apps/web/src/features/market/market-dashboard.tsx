@@ -14,7 +14,7 @@ import {
 import { InstrumentSelect } from "@/features/market/instrument-select";
 import { acceptMarketFlow } from "@/features/market/flow-view";
 import { MarketFlowPanel } from "@/features/market/market-flow-panel";
-import { OrderBookDebug } from "@/features/market/order-book-debug";
+import { ActivityTimeline, TerminalRail } from "@/features/market/terminal-rail";
 import { createMarketSession } from "@/features/market/market-session";
 import { priceSourceLabel, selectDisplayedPrice } from "@/features/market/price";
 import { fetchCandles, fetchExchanges, fetchInstruments } from "@/services/market";
@@ -42,6 +42,8 @@ export function MarketDashboard() {
   const [lastCandle, setLastCandle] = useState<Candle | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [feed, setFeed] = useState<FeedStatus>({ connection: "connecting", detail: null });
+  const [candleConfirmed, setCandleConfirmed] = useState(false);
+  const [railOpen, setRailOpen] = useState(false);
   const [orderBook, setOrderBook] = useState<OrderBookState | null>(null);
   const [marketFlow, setMarketFlow] = useState<MarketFlow | null>(null);
 
@@ -65,7 +67,19 @@ export function MarketDashboard() {
     const session = createMarketSession();
     sessionRef.current = session;
     const socket = openMarketSocket({
-      onStatus: setFeed,
+      onStatus: (status) => {
+        setFeed(status);
+        if (status.connection !== "connected") setCandleConfirmed(false);
+      },
+      onSubscribed: (channel) => {
+        if (
+          channel.exchange === exchangeRef.current &&
+          channel.marketId === instrumentIdRef.current &&
+          channel.resolution === resolutionRef.current
+        ) {
+          setCandleConfirmed(true);
+        }
+      },
       onCandle: (candle) => {
         const bar = session.acceptCandle(candle);
         if (!bar) return;
@@ -222,23 +236,35 @@ export function MarketDashboard() {
   const change = instrument?.daily_price_change ?? null;
   const changeValue = change === null ? null : Number(change);
 
+  const selectedBook =
+    orderBook !== null && orderBook.exchange === exchangeId && orderBook.market_id === instrumentId
+      ? orderBook
+      : null;
+  const bookChip = bookChipLabel(selectedBook?.status);
+  const tradeChip = tradeChipLabel(flowForSelection?.feed_status);
+
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-6">
-        <div>
-          <p className="text-xs tracking-[0.16em] text-muted-foreground uppercase">Public markets</p>
-          <h1 className="text-lg font-medium tracking-tight">Market Intelligence</h1>
+    <div className="flex h-full min-h-0 flex-col overflow-x-hidden overflow-y-auto bg-[#070808] text-[#d9d6c8]">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
+        <div className="min-w-0">
+          <p className="text-[10px] tracking-[0.16em] text-[#8a8880] uppercase">Lighter</p>
+          <h1 className="text-sm font-medium tracking-tight">Market Intelligence</h1>
         </div>
-        <ConnectionStatus status={feed} />
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
+          <ConnectionStatus status={feed} />
+          <FeedChip label="velas" value={candleConfirmed ? "confirmado" : "sin confirmar"} />
+          <FeedChip label="libro" value={bookChip} />
+          <FeedChip label="trades" value={tradeChip} />
+        </div>
       </header>
 
-      <section className="grid gap-4 border-b px-4 py-4 sm:px-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
-        <div className="grid gap-3 sm:grid-cols-[10rem_minmax(0,18rem)_minmax(0,1fr)] sm:items-end">
-          <label className="grid gap-1 text-xs text-muted-foreground">
+      <section className="grid gap-3 border-b border-white/10 px-3 py-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
+        <div className="grid min-w-0 gap-2 sm:grid-cols-[8rem_minmax(0,16rem)_minmax(0,1fr)] sm:items-end">
+          <label className="grid gap-1 text-[11px] text-[#8a8880]">
             Exchange
             <select
               aria-label="Exchange"
-              className="h-8 rounded-lg border border-input bg-background px-2 text-sm text-foreground"
+              className="h-7 border border-white/10 bg-[#070808] px-2 text-xs text-[#d9d6c8]"
               value={exchangeId}
               disabled={catalogPhase === "loading"}
               onChange={(event) => {
@@ -246,6 +272,7 @@ export function MarketDashboard() {
                 setCatalogError(null);
                 setMarketFlow(null);
                 setOrderBook(null);
+                setCandleConfirmed(false);
                 setInstrumentId(null);
                 setExchangeId(event.target.value);
               }}
@@ -259,7 +286,7 @@ export function MarketDashboard() {
               )}
             </select>
           </label>
-          <div className="grid gap-1 text-xs text-muted-foreground">
+          <div className="grid min-w-0 gap-1 text-[11px] text-[#8a8880]">
             Instrument
             <InstrumentSelect
               instruments={instruments}
@@ -271,12 +298,13 @@ export function MarketDashboard() {
                 setLastCandle(null);
                 setMarketFlow(null);
                 setOrderBook(null);
+                setCandleConfirmed(false);
                 setCandlePhase("loading");
                 setInstrumentId(next.market_id);
               }}
             />
           </div>
-          <div className="grid gap-1 text-xs text-muted-foreground">
+          <div className="grid min-w-0 gap-1 text-[11px] text-[#8a8880]">
             Timeframe
             <div className="flex flex-wrap gap-1" role="group" aria-label="Timeframe">
               {resolutions.map((item) => (
@@ -289,6 +317,7 @@ export function MarketDashboard() {
                     if (item === resolution) return;
                     chartRef.current?.clear();
                     setLastCandle(null);
+                    setCandleConfirmed(false);
                     setCandlePhase("loading");
                     setResolution(item);
                   }}
@@ -300,21 +329,21 @@ export function MarketDashboard() {
           </div>
         </div>
 
-        <div className="min-w-44">
-          <p className="text-xs text-muted-foreground uppercase">
+        <div className="min-w-0 sm:min-w-44">
+          <p className="text-[11px] text-[#8a8880] uppercase">
             {priceSourceLabel(displayed.source)}
             {tradeIsStale && displayed.source === "last_trade" ? " · stale" : ""}
           </p>
-          <p className="font-mono text-3xl leading-none tabular-nums">
+          <p className="font-mono text-2xl leading-none tabular-nums">
             {price && instrument ? formatPrice(price, instrument.price_decimals) : "—"}
           </p>
-          <p className="mt-1 text-sm text-muted-foreground">
+          <p className="mt-1 text-xs text-[#8a8880]">
             {instrument
               ? `${instrument.symbol} · ${kindLabel(instrument.kind)} · market ${instrument.market_id}`
               : "Waiting for an instrument"}
           </p>
           {change !== null && changeValue !== null && Number.isFinite(changeValue) ? (
-            <p className={changeValue >= 0 ? "text-sm text-[#2fad90]" : "text-sm text-[#d4655b]"}>
+            <p className={changeValue >= 0 ? "text-sm text-[#3d9b86]" : "text-sm text-[#b5524c]"}>
               {formatPercent(change)} 24h
             </p>
           ) : null}
@@ -329,7 +358,8 @@ export function MarketDashboard() {
         priceDecimals={instrument?.price_decimals ?? 2}
       />
 
-      <section className="relative min-h-[420px] flex-1">
+      <section className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <div className="relative min-h-[28rem] min-w-0" data-chart-slot="price volume">
         <CandleChart ref={chartRef} />
         <p className="pointer-events-none absolute bottom-8 left-14 text-[11px] tracking-wide text-muted-foreground uppercase">
           Volume
@@ -362,20 +392,57 @@ export function MarketDashboard() {
             onAction={() => setReloadToken((value) => value + 1)}
           />
         ) : null}
+        </div>
+        <aside className="min-w-0 border-white/10 xl:border-l">
+          <button
+            type="button"
+            className="w-full border-b border-white/10 px-2 py-1 text-left text-[11px] tracking-wide text-[#8a8880] uppercase lg:hidden"
+            onClick={() => setRailOpen((open) => !open)}
+          >
+            {railOpen ? "Ocultar libro" : "Libro y operaciones"}
+          </button>
+          <div className={railOpen ? "block" : "hidden lg:block"}>
+            <TerminalRail
+              book={selectedBook}
+              flow={flowForSelection}
+              priceDecimals={instrument?.price_decimals ?? 2}
+              sizeDecimals={instrument?.size_decimals ?? 8}
+            />
+          </div>
+        </aside>
       </section>
-      <OrderBookDebug
-        book={
-          orderBook !== null &&
-          orderBook.exchange === exchangeId &&
-          orderBook.market_id === instrumentId
-            ? orderBook
-            : null
-        }
+      <ActivityTimeline
+        flow={flowForSelection}
         priceDecimals={instrument?.price_decimals ?? 2}
+        sizeDecimals={instrument?.size_decimals ?? 8}
       />
       <Attribution />
     </div>
   );
+}
+
+function FeedChip({ label, value }: { label: string; value: string }) {
+  return (
+    <span className="border border-white/10 px-1.5 py-0.5 text-[10px] tracking-wide text-[#b7b6b0] uppercase">
+      {label} · {value}
+    </span>
+  );
+}
+
+function bookChipLabel(status: string | undefined): string {
+  if (status === "live") return "confirmado";
+  if (status === "syncing" || status === "resyncing") return "sincronizando";
+  if (status === "invalid") return "inválido";
+  if (status === "disconnected") return "desconectado";
+  return "sin datos";
+}
+
+function tradeChipLabel(status: string | undefined): string {
+  if (status === "live") return "confirmado";
+  if (status === "stale") return "desactualizado";
+  if (status === "invalid") return "inválido";
+  if (status === "unavailable") return "sin datos";
+  return "sin confirmar";
 }
 
 function Overlay({

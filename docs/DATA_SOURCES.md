@@ -93,14 +93,14 @@ Fields taken from the trade object when they are present and valid:
 | `size` | Base quantity. Must be finite and greater than zero |
 | `price` | Must be finite and greater than zero |
 | `usd_amount` | Stored as USD notional only when it parses as a finite amount of zero or more. Price times size is not a substitute |
-| `is_maker_ask` | Boolean only. `true` means the maker is the ask, so the aggressor is the buyer and the taker id is `bid_id`. `false` means the aggressor is the seller and the taker id is `ask_id`. Any other value, including the string `"true"`, leaves the side unknown |
+| `is_maker_ask` | Boolean only. `false` is an aggressive buy and the taker id is `bid_id`. `true` is an aggressive sell and the taker id is `ask_id`. Any other value, including the string `"true"`, leaves the side unknown |
 | `market_id` | When present, must match the channel. A mismatch drops the print |
 | `market_symbol` | Instrument label when it is a non-empty string |
 | `type` | Kept as the print type when it is a string (`trade`, `liquidation`, `deleverage`, `market-settlement` in the docs) |
 
 `liquidation_trades` on the same envelope is parsed with the same rules. A trade id that appears in both arrays is kept once. The envelope `nonce` is not used as a sequence. The docs do not say it is continuous the way `begin_nonce` is for the book.
 
-`is_maker_ask` has no prose definition in the WebSocket reference. The side mapping above is the meaning of the field name, not a sentence verified against a live print.
+`docs.lighter.xyz` names `is_maker_ask` and does not define it in prose. The mapping above is `false` = aggressive buy and `true` = aggressive sell. It is not inferred from the print's price.
 
 The service sends the browser a market-flow snapshot (`type: "market_flow"`). Volume is the sum of `size` in the window. A USD total is included only when every print in that window had `usd_amount`. Liquidity is computed only from a book whose status is `live`.
 

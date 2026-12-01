@@ -303,20 +303,18 @@ def _trade_identity(item: dict[str, Any]) -> str | None:
 
 
 def _aggressor(item: dict[str, Any]) -> tuple[AggressorSide, str | None]:
-    """Side comes only from ``is_maker_ask``.
+    """Side comes only from a boolean ``is_maker_ask``.
 
-    The WebSocket reference names that boolean and does not add a prose
-    definition. When it is true the maker is the ask, so the other side is
-    the buyer. When it is false the maker is the bid, so the other side is
-    the seller. Any other value leaves the side unknown. The taker order id
-    is the bid id or the ask id on that same rule, and only when the field
-    is present.
+    ``false`` is an aggressive buy and the taker id is ``bid_id``.
+    ``true`` is an aggressive sell and the taker id is ``ask_id``.
+    A missing field, or any value that is not a boolean, stays unknown.
+    Side is not inferred from price or from candle color.
     """
 
     flag = item.get("is_maker_ask")
-    if flag is True:
-        return AggressorSide.BUY, _order_identity(item, "bid_id")
     if flag is False:
+        return AggressorSide.BUY, _order_identity(item, "bid_id")
+    if flag is True:
         return AggressorSide.SELL, _order_identity(item, "ask_id")
     return AggressorSide.UNKNOWN, None
 

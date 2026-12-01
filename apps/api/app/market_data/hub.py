@@ -244,6 +244,7 @@ class LiveMarketHub:
         trade_key = TradeKey(exchange, market_id)
         view: OrderBookView | None = None
         flow_view: MarketFlow | None = None
+        candle_confirmed = False
         async with self._lock:
             if client not in self._clients:
                 return
@@ -269,6 +270,19 @@ class LiveMarketHub:
                     flow.trades.disconnect(self._now())
                 self._flows[trade_key] = flow
             flow_view = flow.view(view, self._now())
+            candle_confirmed = key in self._book.confirmed
+        if candle_confirmed:
+            self._offer(
+                client,
+                json.dumps(
+                    {
+                        "type": "subscribed",
+                        "exchange": key.exchange,
+                        "market_id": key.market_id,
+                        "resolution": key.resolution,
+                    }
+                ),
+            )
         if view is not None:
             self._offer_book([client], view)
         if flow_view is not None:
