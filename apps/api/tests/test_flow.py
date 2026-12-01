@@ -449,6 +449,53 @@ def test_a_disconnect_gap_keeps_the_overlapping_window_stale() -> None:
     assert later.volume.windows[0].base_quantity == Decimal(0)
 
 
+def test_the_selected_period_is_the_only_aligned_window() -> None:
+    trades = [
+        _trade("old", quantity="10", timestamp_ms=NOW - 90_000),
+        _trade("new", quantity="1", timestamp_ms=NOW - 1_000),
+    ]
+    state = _state(*trades)
+    minute = state.view(None, NOW, 60_000)
+    five = state.view(None, NOW, 300_000)
+    assert [window.window_ms for window in minute.volume.windows] == [60_000]
+    assert minute.volume.windows[0].base_quantity == Decimal("1")
+    assert [window.window_ms for window in five.volume.windows] == [300_000]
+    assert five.volume.windows[0].base_quantity == Decimal("11")
+    assert minute.delta.window_ms == 60_000
+    assert minute.delta.delta == Decimal("1")
+    assert five.delta.window_ms == 300_000
+    assert five.delta.delta == Decimal("11")
+    assert minute.delta.cvd == five.delta.cvd == Decimal("11")
+    assert minute.large_trades.window_ms == 60_000
+    assert minute.liquidity.window_ms == 60_000
+    assert minute.sweeps.window_ms == 1_000
+    assert minute.absorption.window_ms == 5_000
+    other = MarketFlowState("lighter", 1, _config())
+    other.trades.confirm(NOW)
+    assert other.view(None, NOW, 60_000).volume.windows[0].base_quantity == Decimal(0)
+    assert other.view(None, NOW, 60_000).delta.cvd == Decimal(0)
+
+
+def test_large_trade_lookback_follows_the_period_and_liquidity_is_not_averaged() -> None:
+    small = [
+        _trade(str(index), quantity="1", timestamp_ms=NOW - 100 + index) for index in range(4)
+    ]
+    state = _state(
+        *small,
+        _trade("huge", quantity="100", timestamp_ms=NOW - 90_000),
+        config=_config(large_percentile=Decimal("0.95"), large_min_sample=4),
+    )
+    minute = state.view(None, NOW, 60_000)
+    assert [trade.trade_id for trade in minute.large_trades.trades] == ["3", "2", "1", "0"]
+    five = state.view(None, NOW, 300_000)
+    assert [trade.trade_id for trade in five.large_trades.trades] == ["huge"]
+    state.note_book(_book(ask_size="10"), NOW - 1_000)
+    current = _book(ask_size="2")
+    state.note_book(current, NOW - 10)
+    depth = state.view(current, NOW, 60_000).liquidity.ranges[0].ask_depth
+    assert depth == Decimal("2")
+
+
 def test_book_sample_without_a_timestamp_is_not_stored() -> None:
     state = _state()
     state.note_book(_book(), None)

@@ -102,7 +102,7 @@ Fields taken from the trade object when they are present and valid:
 
 `docs.lighter.xyz` names `is_maker_ask` and does not define it in prose. The mapping above is `false` = aggressive buy and `true` = aggressive sell. It is not inferred from the print's price.
 
-The service sends the browser a market-flow snapshot (`type: "market_flow"`). Volume is the sum of `size` in the window. A USD total is included only when every print in that window had `usd_amount`. Liquidity is computed only from a book whose status is `live`.
+The service sends the browser a market-flow snapshot (`type: "market_flow"`). Volume, the large-trade lookback, the liquidity label, and delta use the selected candle period (`1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `12h`, or `1d`), one period at a time. Sweeps and absorption keep their short detector windows inside that period. A USD total is included only when every print in the volume period had `usd_amount`. Liquidity numbers come only from a book whose status is `live`.
 
 ## Channels identified and not subscribed
 

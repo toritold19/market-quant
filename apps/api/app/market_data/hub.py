@@ -18,6 +18,7 @@ from app.core.decimals import loads_decimal
 from app.domain.flow import MarketFlow, MarketFlowState
 from app.domain.models import Candle
 from app.domain.order_book import BookStatus, OrderBookEngine, OrderBookView
+from app.domain.resolutions import RESOLUTION_MS
 from app.market_data.subscriptions import ChannelKey, OrderBookKey, TradeKey, UpstreamBook
 from app.providers.lighter.stream import (
     ParsedStreamMessage,
@@ -177,12 +178,12 @@ class LiveMarketHub:
     def failed_trades(self) -> set[TradeKey]:
         return set(self._trade_upstream.failed)
 
-    def market_flow(self, exchange: str, market_id: int) -> MarketFlow | None:
+    def market_flow(self, exchange: str, market_id: int, period_ms: int) -> MarketFlow | None:
         flow = self._flows.get(TradeKey(exchange, market_id))
         if flow is None:
             return None
         book = self.order_book_view(exchange, market_id)
-        return flow.view(book, self._now())
+        return flow.view(book, self._now(), period_ms)
 
     async def start(self) -> None:
         if self._task is None:
@@ -269,7 +270,8 @@ class LiveMarketHub:
                 if self._ws is None:
                     flow.trades.disconnect(self._now())
                 self._flows[trade_key] = flow
-            flow_view = flow.view(view, self._now())
+            period_ms = RESOLUTION_MS.get(key.resolution)
+            flow_view = flow.view(view, self._now(), period_ms) if period_ms is not None else None
             candle_confirmed = key in self._book.confirmed
         if candle_confirmed:
             self._offer(
@@ -338,11 +340,13 @@ class LiveMarketHub:
                     self._trade_upstream.reset_connection()
                     self._generation += 1
                     disconnected = _disconnected_books(self._engines, self._order_channels)
-                    stale_flows = _disconnected_flows(
-                        self._flows,
-                        self._trade_channels,
-                        self._now(),
-                    )
+                    for flow in self._flows.values():
+                        flow.trades.disconnect(self._now())
+                    stale_flows = [
+                        item
+                        for key in self._flows
+                        for item in self._flow_snapshots(key)
+                    ]
                 self._publish_books(disconnected)
                 self._publish_flows(stale_flows)
             if self._stop.is_set():
@@ -506,7 +510,7 @@ class LiveMarketHub:
             return
         key = TradeKey("lighter", parsed.market_id)
         unexpected = False
-        item: tuple[list[ClientSocket], MarketFlow] | None = None
+        items: list[tuple[list[ClientSocket], MarketFlow]] = []
         async with self._lock:
             flow = self._flows.get(key)
             desired = key in self._trade_channels
@@ -528,13 +532,12 @@ class LiveMarketHub:
                 self._trade_upstream.confirm(key)
                 flow.trades.confirm(self._now())
                 flow.trades.accept(parsed.trades)
-                item = self._flow_snapshot(key)
+                items = self._flow_snapshots(key)
         if unexpected:
             logger.info("Lighter acknowledged %s after it was no longer desired", key)
             await self._sync_upstream()
             return
-        if item is not None:
-            self._offer_flow(item[0], item[1])
+        self._publish_flows(items)
 
     async def _recover_order_book(self, key: OrderBookKey, reason: str) -> None:
         """Drop the live book, then unsubscribe and subscribe for a new snapshot.
@@ -626,9 +629,7 @@ class LiveMarketHub:
                     flow = self._flows.get(trade_key)
                     if flow is not None and desired:
                         flow.trades.invalidate(message)
-                        snapshot = self._flow_snapshot(trade_key)
-                        if snapshot is not None:
-                            flow_views.append(snapshot)
+                        flow_views.extend(self._flow_snapshots(trade_key))
                     if desired:
                         targets.extend(self._trade_channels.get(trade_key, ()))
                     logger.warning("Lighter subscription failed for %s: %s", trade_key, message)
@@ -689,9 +690,7 @@ class LiveMarketHub:
                         flow = self._flows.get(trade_key)
                         if flow is not None:
                             flow.trades.begin_sync()
-                            snapshot = self._flow_snapshot(trade_key)
-                            if snapshot is not None:
-                                trade_syncing.append(snapshot)
+                            trade_syncing.extend(self._flow_snapshots(trade_key))
                     else:
                         self._trade_upstream.note_unsubscribe_sent(trade_key)
                         if trade_key not in self._trade_channels:
@@ -826,25 +825,44 @@ class LiveMarketHub:
 
     async def _emit_flow(self, key: TradeKey, *, book_timestamp_ms: int | None = None) -> None:
         async with self._lock:
-            item = self._flow_snapshot(key, book_timestamp_ms)
-        if item is not None:
-            self._offer_flow(item[0], item[1])
+            items = self._flow_snapshots(key, book_timestamp_ms)
+        self._publish_flows(items)
 
-    def _flow_snapshot(
+    def _flow_snapshots(
         self,
         key: TradeKey,
         book_timestamp_ms: int | None = None,
-    ) -> tuple[list[ClientSocket], MarketFlow] | None:
-        """Build the current flow. The caller holds ``self._lock``."""
+    ) -> list[tuple[list[ClientSocket], MarketFlow]]:
+        """One reading per selected candle period. The caller holds ``self._lock``."""
 
         flow = self._flows.get(key)
         if flow is None:
-            return None
+            return []
         engine = self._engines.get(OrderBookKey(key.exchange, key.market_id))
         book = engine.view() if engine is not None else None
         if book is not None:
             flow.note_book(book, book_timestamp_ms)
-        return list(self._trade_channels.get(key, ())), flow.view(book, self._now())
+        grouped: dict[int, list[ClientSocket]] = {}
+        for client in self._trade_channels.get(key, ()):
+            period_ms = self._client_period_ms(client, key)
+            if period_ms is None:
+                continue
+            grouped.setdefault(period_ms, []).append(client)
+        now_ms = self._now()
+        return [
+            (clients, flow.view(book, now_ms, period_ms))
+            for period_ms, clients in grouped.items()
+        ]
+
+    def _client_period_ms(self, client: ClientSocket, key: TradeKey) -> int | None:
+        selection = self._clients.get(client)
+        if (
+            selection is None
+            or selection.exchange != key.exchange
+            or selection.market_id != key.market_id
+        ):
+            return None
+        return RESOLUTION_MS.get(selection.resolution)
 
     async def _refresh_flows(self) -> None:
         interval = self._flow_refresh_seconds
@@ -860,7 +878,7 @@ class LiveMarketHub:
                 items = [
                     item
                     for key in list(self._flows)
-                    if (item := self._flow_snapshot(key)) is not None
+                    for item in self._flow_snapshots(key)
                 ]
             self._publish_flows(items)
 
@@ -917,19 +935,6 @@ def _disconnected_books(
     for key, engine in engines.items():
         engine.disconnect()
         published.append((list(listeners.get(key, ())), engine.view()))
-    return published
-
-
-def _disconnected_flows(
-    flows: dict[TradeKey, MarketFlowState],
-    listeners: dict[TradeKey, set[ClientSocket]],
-    now_ms: int,
-) -> list[tuple[list[ClientSocket], MarketFlow]]:
-    published: list[tuple[list[ClientSocket], MarketFlow]] = []
-    for key, flow in flows.items():
-        flow.trades.disconnect(now_ms)
-        book = None
-        published.append((list(listeners.get(key, ())), flow.view(book, now_ms)))
     return published
 
 

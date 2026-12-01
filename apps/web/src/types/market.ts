@@ -100,6 +100,7 @@ export type LargeTrades = {
   sample_size: number;
   minimum_sample: number;
   percentile: string | null;
+  window_ms?: number;
   trades: LargeTrade[];
 };
 
@@ -118,6 +119,7 @@ export type LiquidityReading = {
   best_ask: string | null;
   spread: string | null;
   mid_price: string | null;
+  window_ms?: number;
   ranges: DepthRange[];
 };
 

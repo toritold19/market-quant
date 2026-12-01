@@ -91,6 +91,7 @@ class LargeTrades(BaseModel):
     sample_size: int = 0
     minimum_sample: int = 0
     percentile: DecimalJson | None = None
+    window_ms: int | None = None
     trades: list[LargeTrade] = Field(default_factory=list)
 
 
@@ -115,6 +116,7 @@ class Liquidity(BaseModel):
     best_ask: DecimalJson | None = None
     spread: DecimalJson | None = None
     mid_price: DecimalJson | None = None
+    window_ms: int | None = None
     ranges: list[DepthRange] = Field(default_factory=list)
 
 
@@ -244,8 +246,21 @@ class MarketFlowState:
             )
         )
 
-    def view(self, book: OrderBookView | None, now_ms: int) -> MarketFlow:
-        return _compute(self.trades, tuple(self._samples), book, now_ms, self.config)
+    def view(
+        self,
+        book: OrderBookView | None,
+        now_ms: int,
+        period_ms: int | None = None,
+    ) -> MarketFlow:
+        """Read the flow.
+
+        ``period_ms`` is the selected candle period. Volume, the large-trade
+        lookback, the liquidity context, and delta then use that one period.
+        Sweeps and absorption stay short detectors, capped so they cannot
+        extend past it. Omitting the period keeps the configured windows.
+        """
+
+        return _compute(self.trades, tuple(self._samples), book, now_ms, self.config, period_ms)
 
 
 def _compute(
@@ -254,24 +269,31 @@ def _compute(
     book: OrderBookView | None,
     now_ms: int,
     config: FlowConfig,
+    period_ms: int | None = None,
 ) -> MarketFlow:
     trades = engine.ordered()
     feed = _feed_status(engine)
     last_price = engine.last_trade_price if feed in _SHOW_NUMBERS else None
+    context_ms = period_ms if period_ms is not None else _default_context_ms(config)
     return MarketFlow(
         exchange=engine.exchange,
         market_id=engine.market_id,
         instrument=engine.instrument,
         last_trade_price=last_price,
         feed_status=feed,
-        volume=_volume(engine, trades, now_ms, config, feed),
-        large_trades=_large_trades(engine, trades, now_ms, config, feed),
-        liquidity=_liquidity(book, config),
-        sweeps=_sweeps(engine, trades, samples, now_ms, config, feed),
-        absorption=_absorption(engine, trades, samples, now_ms, config, feed),
-        delta=_delta(engine, trades, now_ms, config, feed),
+        volume=_volume(engine, trades, now_ms, config, feed, period_ms),
+        large_trades=_large_trades(engine, trades, now_ms, config, feed, period_ms),
+        liquidity=_liquidity(book, config, context_ms),
+        sweeps=_sweeps(engine, trades, samples, now_ms, config, feed, period_ms),
+        absorption=_absorption(engine, trades, samples, now_ms, config, feed, period_ms),
+        delta=_delta(engine, trades, now_ms, config, feed, period_ms),
         recent_trades=_recent_trades(trades, feed),
     )
+
+
+def _default_context_ms(config: FlowConfig) -> int:
+    windows = config.volume_windows_ms or (config.delta_window_ms,)
+    return windows[0]
 
 
 def _feed_status(engine: TradeEngine) -> MetricStatus:
@@ -301,9 +323,11 @@ def _volume(
     now_ms: int,
     config: FlowConfig,
     feed: MetricStatus,
+    period_ms: int | None,
 ) -> VolumeReading:
     windows: list[VolumeWindow] = []
-    for window_ms in config.volume_windows_ms:
+    windows_ms = (period_ms,) if period_ms is not None else config.volume_windows_ms
+    for window_ms in windows_ms:
         start_ms = now_ms - window_ms
         status = _window_status(engine, feed, start_ms, now_ms)
         selected = _in_window(trades, start_ms, now_ms)
@@ -359,13 +383,19 @@ def _large_trades(
     now_ms: int,
     config: FlowConfig,
     feed: MetricStatus,
+    period_ms: int | None,
 ) -> LargeTrades:
-    sample = [trade.quantity for trade in trades]
+    windows = config.volume_windows_ms or (config.delta_window_ms,)
+    window_ms = period_ms if period_ms is not None else max(windows)
+    start_ms = now_ms - window_ms
+    sample_trades = _in_window(trades, start_ms, now_ms)
+    sample = [trade.quantity for trade in sample_trades]
     base = LargeTrades(
         status=feed if feed != "live" else "initializing",
         sample_size=len(sample),
         minimum_sample=config.large_min_sample,
         percentile=config.large_percentile,
+        window_ms=window_ms,
     )
     if feed not in _SHOW_NUMBERS:
         return base.model_copy(update={"status": feed})
@@ -377,9 +407,6 @@ def _large_trades(
     else:
         threshold = _percentile(sample, config.large_percentile)
         kind = "percentile"
-    windows = config.volume_windows_ms or (config.delta_window_ms,)
-    window_ms = max(windows)
-    start_ms = now_ms - window_ms
     status = _window_status(engine, feed, start_ms, now_ms)
     selected = [
         trade
@@ -404,6 +431,7 @@ def _large_trades(
         sample_size=len(sample),
         minimum_sample=config.large_min_sample,
         percentile=config.large_percentile,
+        window_ms=window_ms,
         trades=shown,
     )
 
@@ -416,10 +444,12 @@ def _percentile(values: list[Decimal], fraction: Decimal) -> Decimal:
     return ordered[index]
 
 
-def _liquidity(book: OrderBookView | None, config: FlowConfig) -> Liquidity:
+def _liquidity(book: OrderBookView | None, config: FlowConfig, context_ms: int) -> Liquidity:
+    """Current live book, labeled with the selected period. Depth is not averaged."""
+
     status = _book_status(book)
     if status != "live" or book is None:
-        return Liquidity(status=status)
+        return Liquidity(status=status, window_ms=context_ms)
     ranges: list[DepthRange] = []
     for span in config.liquidity_ranges:
         if book.mid_price is None:
@@ -440,6 +470,7 @@ def _liquidity(book: OrderBookView | None, config: FlowConfig) -> Liquidity:
         best_ask=book.best_ask,
         spread=book.spread,
         mid_price=book.mid_price,
+        window_ms=context_ms,
         ranges=ranges,
     )
 
@@ -481,22 +512,25 @@ def _sweeps(
     now_ms: int,
     config: FlowConfig,
     feed: MetricStatus,
+    period_ms: int | None,
 ) -> Sweeps:
-    start_ms = now_ms - config.sweep_lookback_ms
+    detector_ms = _inside(config.sweep_window_ms, period_ms)
+    lookback_ms = _inside(config.sweep_lookback_ms, period_ms)
+    start_ms = now_ms - lookback_ms
     status = _window_status(engine, feed, start_ms, now_ms)
     if status not in _SHOW_NUMBERS:
-        return Sweeps(status=status, window_ms=config.sweep_window_ms)
+        return Sweeps(status=status, window_ms=detector_ms)
     selected = _in_window(trades, start_ms, now_ms)
     if selected and all(trade.aggressor_side == AggressorSide.UNKNOWN for trade in selected):
-        return Sweeps(status="unavailable", window_ms=config.sweep_window_ms)
-    events = _sweep_events(selected, samples, config)
-    return Sweeps(status=status, window_ms=config.sweep_window_ms, events=events)
+        return Sweeps(status="unavailable", window_ms=detector_ms)
+    events = _sweep_events(selected, samples, detector_ms)
+    return Sweeps(status=status, window_ms=detector_ms, events=events)
 
 
 def _sweep_events(
     trades: Sequence[Trade],
     samples: tuple[BookSample, ...],
-    config: FlowConfig,
+    detector_ms: int,
 ) -> list[SweepEvent]:
     used: set[str] = set()
     events: list[SweepEvent] = []
@@ -505,7 +539,7 @@ def _sweep_events(
         if trade.taker_order_id and trade.aggressor_side != AggressorSide.UNKNOWN:
             grouped.setdefault(trade.taker_order_id, []).append(trade)
     for taker_id, group in grouped.items():
-        for cluster in _span_groups(group, config.sweep_window_ms):
+        for cluster in _span_groups(group, detector_ms):
             event = _sweep_from_cluster(cluster, taker_id, samples, confirmed=True)
             if event is None:
                 continue
@@ -516,7 +550,7 @@ def _sweep_events(
         for trade in trades
         if trade.trade_id not in used and trade.aggressor_side != AggressorSide.UNKNOWN
     ]
-    for cluster in _heuristic_clusters(remaining, config.sweep_window_ms):
+    for cluster in _heuristic_clusters(remaining, detector_ms):
         event = _sweep_from_cluster(cluster, None, samples, confirmed=False)
         if event is None:
             continue
@@ -651,17 +685,19 @@ def _absorption(
     now_ms: int,
     config: FlowConfig,
     feed: MetricStatus,
+    period_ms: int | None,
 ) -> Absorption:
-    start_ms = now_ms - config.absorption_window_ms
+    window_ms = _inside(config.absorption_window_ms, period_ms)
+    start_ms = now_ms - window_ms
     status = _window_status(engine, feed, start_ms, now_ms)
     if status not in _SHOW_NUMBERS:
-        return Absorption(status=status, window_ms=config.absorption_window_ms)
+        return Absorption(status=status, window_ms=window_ms)
     selected = _in_window(trades, start_ms, now_ms)
     if selected and all(trade.aggressor_side == AggressorSide.UNKNOWN for trade in selected):
-        return Absorption(status="unavailable", window_ms=config.absorption_window_ms)
+        return Absorption(status="unavailable", window_ms=window_ms)
     event = _absorption_event(selected, samples, start_ms, now_ms, config)
     events = [event] if event is not None else []
-    return Absorption(status=status, window_ms=config.absorption_window_ms, events=events)
+    return Absorption(status=status, window_ms=window_ms, events=events)
 
 
 def _absorption_event(
@@ -820,8 +856,10 @@ def _delta(
     now_ms: int,
     config: FlowConfig,
     feed: MetricStatus,
+    period_ms: int | None,
 ) -> DeltaReading:
-    start_ms = now_ms - config.delta_window_ms
+    window_ms = period_ms if period_ms is not None else config.delta_window_ms
+    start_ms = now_ms - window_ms
     status = _window_status(engine, feed, start_ms, now_ms)
     cvd_status = _cvd_status(engine, feed)
     points = (
@@ -833,7 +871,7 @@ def _delta(
     empty = DeltaReading(
         status=status,
         cvd_status=cvd_status,
-        window_ms=config.delta_window_ms,
+        window_ms=window_ms,
         cvd=cvd_value,
         cvd_points=points,
     )
@@ -862,6 +900,14 @@ def _delta(
             "known_side_percent": percent,
         }
     )
+
+
+def _inside(window_ms: int, period_ms: int | None) -> int:
+    """Keep a short detector from extending past the selected period."""
+
+    if period_ms is None:
+        return window_ms
+    return min(window_ms, period_ms)
 
 
 def _quantity(trades: Sequence[Trade], side: AggressorSide) -> Decimal:

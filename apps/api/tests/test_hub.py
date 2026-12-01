@@ -741,7 +741,13 @@ def _flows(messages: list[str]) -> list[dict[str, object]]:
     return flows
 
 
-def _trade_print(market_id: int, trade_id: str, price: str, size: str = "0.1336") -> str:
+def _trade_print(
+    market_id: int,
+    trade_id: str,
+    price: str,
+    size: str = "0.1336",
+    timestamp: int = 1773854156654,
+) -> str:
     return json.dumps(
         {
             "channel": f"trade:{market_id}",
@@ -758,7 +764,7 @@ def _trade_print(market_id: int, trade_id: str, price: str, size: str = "0.1336"
                     "ask_id_str": "ask-1",
                     "bid_id_str": "bid-1",
                     "is_maker_ask": False,
-                    "timestamp": 1773854156654,
+                    "timestamp": timestamp,
                 }
             ],
             "type": "update/trade",
@@ -858,6 +864,72 @@ async def test_trade_disconnect_is_stale_and_a_new_instrument_starts_clean() -> 
             lambda messages: _flows(messages)[-1].get("last_trade_price") == "8"
         )
         assert _flows(client.messages)[-1]["market_id"] == 2
+
+
+async def test_flow_windows_follow_the_selected_candle_period() -> None:
+    clock = 1_773_854_157_000
+    connect = ScriptedConnect()
+    async with open_flow_hub(connect) as hub:
+        socket = await _connected_socket(connect)
+        minute = FakeClient()
+        await hub.attach(minute)
+        await hub.subscribe(minute, "lighter", 0, "1m")
+        await socket.wait_sent(lambda sent: bool(_trade_frames(sent, "subscribe", 0)))
+        socket.push(_trade_print(0, "old", "10", "1", clock - 90_000))
+        socket.push(_trade_print(0, "new", "11", "2", clock - 1_000))
+        await minute.wait_messages(
+            lambda messages: _window_ms(messages) == 60_000 and _window_quantity(messages) == "2"
+        )
+        quarter = FakeClient()
+        await hub.attach(quarter)
+        await hub.subscribe(quarter, "lighter", 0, "15m")
+        await quarter.wait_messages(
+            lambda messages: _window_ms(messages) == 900_000 and _window_quantity(messages) == "3"
+        )
+        assert _window_ms(minute.messages) == 60_000
+        await hub.subscribe(minute, "lighter", 0, "5m")
+        await minute.wait_messages(lambda messages: _window_ms(messages) == 300_000)
+        widened = _flows(minute.messages)[-1]
+        assert _window_quantity(minute.messages) == "3"
+        assert widened["delta"]["window_ms"] == 300_000
+        assert widened["delta"]["cvd"] == "3"
+        assert widened["large_trades"]["window_ms"] == 300_000
+        assert widened["liquidity"]["window_ms"] == 300_000
+        assert widened["sweeps"]["window_ms"] == 1_000
+        assert widened["absorption"]["window_ms"] == 5_000
+        await hub.subscribe(minute, "lighter", 2, "5m")
+        await minute.wait_messages(
+            lambda messages: _flows(messages)[-1].get("market_id") == 2
+        )
+        switched = _flows(minute.messages)[-1]
+        assert switched["last_trade_price"] is None
+        assert _window_quantity(minute.messages) != "3"
+
+
+def _window_ms(messages: list[str]) -> object:
+    flows = _flows(messages)
+    if not flows:
+        return None
+    volume = flows[-1].get("volume")
+    if not isinstance(volume, dict):
+        return None
+    windows = volume.get("windows")
+    if not isinstance(windows, list) or not windows or not isinstance(windows[0], dict):
+        return None
+    return windows[0].get("window_ms")
+
+
+def _window_quantity(messages: list[str]) -> object:
+    flows = _flows(messages)
+    if not flows:
+        return None
+    volume = flows[-1].get("volume")
+    if not isinstance(volume, dict):
+        return None
+    windows = volume.get("windows")
+    if not isinstance(windows, list) or not windows or not isinstance(windows[0], dict):
+        return None
+    return windows[0].get("base_quantity")
 
 
 async def test_a_trade_channel_error_marks_flow_invalid() -> None:

@@ -50,7 +50,7 @@ The headline can show a last-trade price, the latest candle close, or the discov
 
 ## Executed volume, USD amount, and book size stay separate
 
-Volume on the flow panel is the sum of trade `size`, which is base quantity. `usd_amount` is shown as a USD total only when every print in the window included one. Price times size is not used to fill a missing `usd_amount`. Resting book size is not added to either number. Candle histogram volume stays the candle `v` field.
+Volume on the flow panel is the sum of trade `size`, which is base quantity, over the selected candle period and no other period. `usd_amount` is shown as a USD total only when every print in that period included one. Price times size is not used to fill a missing `usd_amount`. Resting book size is not added to either number. Candle histogram volume stays the candle `v` field.
 
 ## Aggressor side is `is_maker_ask` or unknown
 
@@ -58,15 +58,15 @@ Volume on the flow panel is the sum of trade `size`, which is base quantity. `us
 
 ## Liquidity uses a live book only
 
-Depth, ratio, and imbalance are computed only while the order book status is `live`. Imbalance is `(bid_volume - ask_volume) / (bid_volume + ask_volume)` inside a configured fraction of mid. Best bid and ask are reported separately from that cumulative depth. A syncing, invalid, or disconnected book does not contribute levels. The book engine clears levels on disconnect, so this reading does not have a stale-with-old-numbers state.
+Depth, ratio, and imbalance are computed only while the order book status is `live`. Imbalance is `(bid_volume - ask_volume) / (bid_volume + ask_volume)` inside a configured fraction of mid. The card is labeled with the selected candle period. The depth is the current book, not an average of earlier samples. Best bid and ask are reported separately from that cumulative depth. A syncing, invalid, or disconnected book does not contribute levels. The book engine clears levels on disconnect, so this reading does not have a stale-with-old-numbers state.
 
 ## Sweeps and absorption are labeled by their evidence
 
-A confirmed sweep is two or more prints that share a taker order id, a known side, and more than one price, inside the configured window. A heuristic sweep is the same shape without that shared id. A single price, or a book move with one print, is not a sweep. Absorption is a candidate when known-side quantity is mostly one way and the price range stays inside the configured limit. It is confirmed only when timestamped live book samples show the opposing resting size decrease. If the book was observed and did not decrease, there is no candidate. If the book was not observed, the candidate stays potential. Neither reading is a buy or sell signal.
+A confirmed sweep is two or more prints that share a taker order id, a known side, and more than one price, inside the short detector window. A heuristic sweep is the same shape without that shared id. A single price, or a book move with one print, is not a sweep. Absorption is a candidate when known-side quantity is mostly one way and the price range stays inside the configured limit. It is confirmed only when timestamped live book samples show the opposing resting size decrease by no more than the executed quantity. If the book was observed and did not decrease, there is no candidate. If the drop is larger than the executed size, or the book was not time-aligned, the candidate stays potential. Both detectors stay inside the selected candle period and do not expand to it. Neither reading is a buy or sell signal.
 
 ## Delta skips unknown sides
 
-Window delta is aggressive buy base quantity minus aggressive sell base quantity. Cumulative volume delta is the sum of those signed quantities since the instrument was selected. Prints with an unknown side are skipped. The payload includes the share of prints in the window that had a known side. If the window has prints and none have a side, delta is unavailable.
+Window delta is aggressive buy base quantity minus aggressive sell base quantity over the selected candle period. Cumulative volume delta is the sum of those signed quantities since the instrument was selected. Changing the candle period recomputes the window and does not reset CVD. Changing the instrument does. Prints with an unknown side are skipped. The payload includes the share of prints in the window that had a known side. If the window has prints and none have a side, delta is unavailable.
 
 ## Quote volume is grouped by quote asset
 

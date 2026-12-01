@@ -31,6 +31,7 @@ function flow(status: MetricStatus, quantity: string | null): MarketFlow {
       sample_size: 20,
       minimum_sample: 20,
       percentile: "0.95",
+      window_ms: 60_000,
       trades:
         status === "live"
           ? [
@@ -51,6 +52,7 @@ function flow(status: MetricStatus, quantity: string | null): MarketFlow {
       best_ask: "15.5",
       spread: "1",
       mid_price: "15",
+      window_ms: 60_000,
       ranges: [
         { range: "0.001", bid_depth: "4", ask_depth: "2", ratio: "2", imbalance: "0.333" },
       ],
@@ -87,6 +89,13 @@ describe("market flow panel", () => {
     expect(volume).toHaveTextContent("3.5");
     expect(volume).toHaveTextContent("cantidad base");
     expect(volume).toHaveTextContent("en vivo");
+    expect(volume).toHaveTextContent("1m");
+    expect(screen.getByRole("article", { name: "Grandes operaciones" })).toHaveTextContent("1m");
+    expect(screen.getByRole("article", { name: "Liquidez esperando" })).toHaveTextContent("1m");
+    expect(screen.getByRole("article", { name: "Delta / CVD" })).toHaveTextContent("1m");
+    expect(screen.getByRole("article", { name: "Barridos" })).toHaveTextContent("1 s");
+    expect(screen.getByRole("article", { name: "Absorción" })).toHaveTextContent("5 s");
+    expect(volume).not.toHaveTextContent("5m");
     expect(screen.getByRole("img", { name: "Cantidad base por tramo" })).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /Cantidad base de operaciones ejecutadas/ }),

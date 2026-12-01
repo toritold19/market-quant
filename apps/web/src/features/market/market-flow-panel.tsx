@@ -82,7 +82,7 @@ function VolumeCard({ flow }: { flow: MarketFlow | null }) {
       title="Volumen"
       status={status}
       hint={HINTS.volume}
-      windowLabel={primary ? formatWindow(primary.window_ms) : "ventana —"}
+      windowLabel={primary ? formatPeriod(primary.window_ms) : "periodo —"}
       value={quantity}
       detail={
         count !== null
@@ -92,19 +92,6 @@ function VolumeCard({ flow }: { flow: MarketFlow | null }) {
       chart={<ActivityChart values={activity} />}
     >
       {usd !== null ? <p className="text-xs text-muted-foreground">USD {usd}</p> : null}
-      {windows.slice(1).map((window) => {
-        const extra = displayMetric(window.base_quantity, window.status);
-        return (
-          <p key={window.window_ms} className="text-xs text-muted-foreground">
-            {formatWindow(window.window_ms)} {extra ?? "—"}
-            {window.status !== status ? (
-              <span className="ml-2">
-                <StatusText status={window.status} />
-              </span>
-            ) : null}
-          </p>
-        );
-      })}
     </Card>
   );
 }
@@ -127,7 +114,7 @@ function LargeTradeCard({ flow, priceDecimals }: { flow: MarketFlow | null; pric
       title="Grandes operaciones"
       status={status}
       hint={HINTS.large}
-      windowLabel={threshold !== null && kind ? `umbral ${threshold} · ${kind}` : "umbral —"}
+      windowLabel={largeWindowLabel(reading?.window_ms, threshold, kind)}
       value={latest ? latest.quantity : null}
       valueClass={latest ? sideClass(latest.aggressor_side) : undefined}
       detail={latest ? latestDetail(latest, priceDecimals) : emptyLabel(status)}
@@ -161,7 +148,7 @@ function LiquidityCard({ flow, priceDecimals }: { flow: MarketFlow | null; price
       title="Liquidez esperando"
       status={status}
       hint={HINTS.liquidity}
-      windowLabel={tight ? `${formatRange(tight.range)} del medio` : "rango —"}
+      windowLabel={reading?.window_ms !== undefined ? formatPeriod(reading.window_ms) : "periodo —"}
       value={imbalance === null ? null : formatRatio(imbalance)}
       valueClass={signedClass(imbalance)}
       detail={imbalancePhrase(imbalance)}
@@ -173,6 +160,7 @@ function LiquidityCard({ flow, priceDecimals }: { flow: MarketFlow | null; price
       </p>
       <p className="text-xs text-muted-foreground">
         Diferencia {spread ? formatPrice(spread, priceDecimals) : "—"}
+        {tight ? ` · ${formatRange(tight.range)} del medio` : ""}
         {bidDepth !== null || askDepth !== null
           ? ` · profundidad compra ${bidDepth ?? "—"} · venta ${askDepth ?? "—"}`
           : ""}
@@ -192,7 +180,7 @@ function SweepCard({ flow }: { flow: MarketFlow | null }) {
       title="Barridos"
       status={status}
       hint={HINTS.sweeps}
-      windowLabel={reading ? `ventana ${formatWindow(reading.window_ms)}` : "ventana —"}
+      windowLabel={reading ? formatWindow(reading.window_ms) : "periodo —"}
       value={latest ? latest.quantity : null}
       valueClass={latest ? sideClass(latest.side) : undefined}
       detail={latest ? sweepDetail(latest) : emptyLabel(status)}
@@ -220,7 +208,7 @@ function AbsorptionCard({ flow }: { flow: MarketFlow | null }) {
       title="Absorción"
       status={status}
       hint={HINTS.absorption}
-      windowLabel={reading ? `ventana ${formatWindow(reading.window_ms)}` : "ventana —"}
+      windowLabel={reading ? formatWindow(reading.window_ms) : "periodo —"}
       value={latest ? latest.aggressive_quantity : null}
       valueClass={latest ? sideClass(latest.aggressive_side) : undefined}
       detail={latest ? absorptionDetail(latest) : emptyLabel(status)}
@@ -261,7 +249,7 @@ function DeltaCard({ flow }: { flow: MarketFlow | null }) {
       title="Delta / CVD"
       status={status}
       hint={HINTS.delta}
-      windowLabel={reading ? `ventana ${formatWindow(reading.window_ms)}` : "ventana —"}
+      windowLabel={reading ? formatPeriod(reading.window_ms) : "periodo —"}
       value={delta}
       valueClass={signedClass(delta)}
       detail={deltaPhrase(delta)}
@@ -542,6 +530,30 @@ function deltaPhrase(value: string | null): string {
   if (amount > 0) return "mandan las compras";
   if (amount < 0) return "mandan las ventas";
   return "sin diferencia";
+}
+
+function largeWindowLabel(
+  windowMs: number | undefined,
+  threshold: string | null,
+  kind: string | null,
+): string {
+  const period = windowMs === undefined ? "periodo —" : formatPeriod(windowMs);
+  if (threshold !== null && kind) return `${period} · umbral ${threshold} · ${kind}`;
+  return period;
+}
+
+function formatPeriod(ms: number): string {
+  const named: Record<number, string> = {
+    60_000: "1m",
+    300_000: "5m",
+    900_000: "15m",
+    1_800_000: "30m",
+    3_600_000: "1h",
+    14_400_000: "4h",
+    43_200_000: "12h",
+    86_400_000: "1d",
+  };
+  return named[ms] ?? formatWindow(ms);
 }
 
 function formatWindow(ms: number): string {
