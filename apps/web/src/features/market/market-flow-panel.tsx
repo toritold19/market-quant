@@ -4,26 +4,38 @@ import { formatPrice } from "@/features/market/format";
 import type {
   AbsorptionEvent,
   AggressorSide,
+  DepthRange,
   LargeTrade,
   MarketFlow,
   MetricStatus,
   SweepEvent,
 } from "@/types/market";
 
+const BUY = "#2fad90";
+const SELL = "#d4655b";
+
 const HINTS = {
   volume:
-    "Base quantity of executed trades in the window. This is not candle volume, not order-book size, and not USD notional.",
+    "Cantidad base de operaciones ejecutadas en la ventana. No es el volumen de la vela, ni el tamaño del libro, ni el nocional en USD.",
   large:
-    "Executed trades at least as large as the threshold. The threshold is a percentile of recent base sizes, or an absolute base quantity when one is configured. It is not a hidden cutoff.",
+    "Operaciones ejecutadas al menos tan grandes como el umbral. El umbral es un percentil de los tamaños recientes, o una cantidad base absoluta si está configurada.",
   liquidity:
-    "Resting bid and ask size within the shown distance of mid, from a synchronized book only. Best prices are separate from cumulative depth. Imbalance is (bid − ask) / (bid + ask). This is liquidity waiting, not executed pressure.",
+    "Tamaño en reposo de la compra y la venta dentro de la distancia al medio, solo con el libro sincronizado. Los mejores precios van aparte de la profundidad acumulada. El desequilibrio es (bid − ask) / (bid + ask). Es liquidez esperando, no presión ejecutada.",
   sweeps:
-    "Aggressive prints at more than one price. Confirmed when they share a taker order id. Heuristic when the side is known but that id is missing and the prints only cluster in time. A price move by itself is not a sweep.",
+    "Impresiones agresivas en más de un precio. Confirmado si comparten id de orden tomadora. Heurístico si el lado se conoce pero falta ese id y solo se agrupan en el tiempo. Un movimiento de precio solo no es un barrido.",
   absorption:
-    "Aggressive quantity mostly one way while price barely moves. Confirmed when the opposing book is seen absorbing or replenishing. Potential when that book was not observed. This is not a buy or sell signal.",
+    "Cantidad agresiva mayormente de un lado con poco avance de precio. Confirmada si el libro opuesto se ve absorbiendo o reponiendo. Potencial si ese libro no se observó. No es una señal de compra o venta.",
   delta:
-    "Delta is aggressive buy quantity minus aggressive sell quantity in the window. CVD is the running sum since this instrument was selected. Trades with an unknown side are skipped. The percent is how many trades in the window have a known side.",
+    "El delta es cantidad agresiva de compra menos cantidad agresiva de venta en la ventana. El CVD es la suma desde que se eligió este instrumento. Las operaciones sin lado se omiten. El porcentaje es cuántas operaciones de la ventana tienen lado conocido.",
 } as const;
+
+const STATUS_LABEL: Record<MetricStatus, string> = {
+  live: "en vivo",
+  stale: "desactualizado",
+  unavailable: "no disponible",
+  initializing: "iniciando",
+  invalid: "inválido",
+};
 
 export function MarketFlowPanel({
   flow,
@@ -33,11 +45,11 @@ export function MarketFlowPanel({
   priceDecimals: number;
 }) {
   return (
-    <section aria-label="Market flow" className="border-t px-4 py-3 sm:px-6">
+    <section aria-label="Flujo del mercado" className="border-b px-4 py-3 sm:px-6">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-xs tracking-[0.14em] text-muted-foreground uppercase">Market flow</h2>
+        <h2 className="text-sm font-medium">Flujo del mercado</h2>
         <p className="text-xs text-muted-foreground">
-          Executed trades, resting book liquidity, and readings derived from them stay separate.
+          Operaciones ejecutadas, liquidez del libro y lecturas derivadas van por separado.
         </p>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -57,20 +69,29 @@ function VolumeCard({ flow }: { flow: MarketFlow | null }) {
   const status = reading?.status ?? "initializing";
   const windows = reading?.windows ?? [];
   const primary = windows[0];
+  const shown = showsNumbers(status);
   const quantity = primary ? displayMetric(primary.base_quantity, primary.status) : null;
   const usd = primary ? displayMetric(primary.usd_amount, primary.status) : null;
-  const count = primary && primary.status !== "unavailable" && primary.status !== "initializing" && primary.status !== "invalid"
-    ? primary.trade_count
-    : null;
+  const count =
+    primary && showsNumbers(primary.status) && primary.trade_count !== null
+      ? primary.trade_count
+      : null;
+  const activity = shown ? (reading?.activity ?? []) : [];
   return (
-    <Card title="Volume" status={status} hint={HINTS.volume}>
-      <p className="text-[11px] text-muted-foreground">Executed base quantity</p>
-      <p className="font-mono text-xl tabular-nums">{quantity ?? "—"}</p>
-      <p className="text-xs text-muted-foreground">
-        {primary ? formatWindow(primary.window_ms) : "—"}
-        {count !== null ? ` · ${count} trades` : ""}
-      </p>
-      {usd !== null ? <p className="text-xs text-muted-foreground">USD amount {usd}</p> : null}
+    <Card
+      title="Volumen"
+      status={status}
+      hint={HINTS.volume}
+      windowLabel={primary ? formatWindow(primary.window_ms) : "ventana —"}
+      value={quantity}
+      detail={
+        count !== null
+          ? `${count} ${count === 1 ? "operación" : "operaciones"} · cantidad base`
+          : "cantidad base ejecutada"
+      }
+      chart={<ActivityChart values={activity} />}
+    >
+      {usd !== null ? <p className="text-xs text-muted-foreground">USD {usd}</p> : null}
       {windows.slice(1).map((window) => {
         const extra = displayMetric(window.base_quantity, window.status);
         return (
@@ -84,7 +105,6 @@ function VolumeCard({ flow }: { flow: MarketFlow | null }) {
           </p>
         );
       })}
-      <Sparkline values={status === "live" || status === "stale" ? (reading?.activity ?? []) : []} />
     </Card>
   );
 }
@@ -92,67 +112,71 @@ function VolumeCard({ flow }: { flow: MarketFlow | null }) {
 function LargeTradeCard({ flow, priceDecimals }: { flow: MarketFlow | null; priceDecimals: number }) {
   const reading = flow?.large_trades;
   const status = reading?.status ?? "initializing";
+  const shown = showsNumbers(status);
   const threshold = reading ? displayMetric(reading.threshold, status) : null;
-  const trades = status === "live" || status === "stale" ? (reading?.trades ?? []) : [];
+  const trades = shown ? (reading?.trades ?? []) : [];
+  const latest = trades[0];
   const kind =
     reading?.threshold_kind === "percentile"
-      ? "percentile of recent base sizes"
+      ? "percentil"
       : reading?.threshold_kind === "absolute"
-        ? "absolute base quantity"
+        ? "absoluto"
         : null;
   return (
-    <Card title="Large trades" status={status} hint={HINTS.large}>
-      <p className="text-xs text-muted-foreground">
-        {threshold !== null && kind ? `Threshold ${threshold} · ${kind}` : "Threshold —"}
-      </p>
-      {trades.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{emptyLabel(status)}</p>
-      ) : (
-        <ul className="grid gap-1">
-          {trades.slice(0, 4).map((trade) => (
-            <LargeTradeRow key={trade.trade_id} trade={trade} priceDecimals={priceDecimals} />
-          ))}
-        </ul>
-      )}
-    </Card>
-  );
-}
-
-function LargeTradeRow({ trade, priceDecimals }: { trade: LargeTrade; priceDecimals: number }) {
-  return (
-    <li className={`grid grid-cols-[3.5rem_1fr_auto] gap-2 font-mono text-xs ${sideClass(trade.aggressor_side)}`}>
-      <span>{trade.aggressor_side}</span>
-      <span>{formatPrice(trade.price, priceDecimals)}</span>
-      <span>
-        {trade.quantity} · {formatClock(trade.timestamp_ms)}
-      </span>
-    </li>
+    <Card
+      title="Grandes operaciones"
+      status={status}
+      hint={HINTS.large}
+      windowLabel={threshold !== null && kind ? `umbral ${threshold} · ${kind}` : "umbral —"}
+      value={latest ? latest.quantity : null}
+      valueClass={latest ? sideClass(latest.aggressor_side) : undefined}
+      detail={latest ? latestDetail(latest, priceDecimals) : emptyLabel(status)}
+      chart={
+        <Bars
+          label="Tamaño de las operaciones grandes"
+          bars={[...trades].reverse().map((trade) => ({
+            value: Number(trade.quantity),
+            side: barSide(trade.aggressor_side),
+          }))}
+        />
+      }
+    />
   );
 }
 
 function LiquidityCard({ flow, priceDecimals }: { flow: MarketFlow | null; priceDecimals: number }) {
   const reading = flow?.liquidity;
   const status = reading?.status ?? "initializing";
+  const shown = showsNumbers(status);
+  const ranges = shown ? (reading?.ranges ?? []) : [];
+  const tight = ranges[0];
+  const imbalance = tight ? displayMetric(tight.imbalance, status) : null;
   const bid = reading ? displayMetric(reading.best_bid, status) : null;
   const ask = reading ? displayMetric(reading.best_ask, status) : null;
   const spread = reading ? displayMetric(reading.spread, status) : null;
+  const bidDepth = tight ? displayMetric(tight.bid_depth, status) : null;
+  const askDepth = tight ? displayMetric(tight.ask_depth, status) : null;
   return (
-    <Card title="Liquidity waiting" status={status} hint={HINTS.liquidity}>
-      <p className="text-[11px] text-muted-foreground">Best prices, separate from depth</p>
-      <p className="font-mono text-sm tabular-nums">
-        Bid {bid ? formatPrice(bid, priceDecimals) : "—"} · Ask {ask ? formatPrice(ask, priceDecimals) : "—"}
+    <Card
+      title="Liquidez esperando"
+      status={status}
+      hint={HINTS.liquidity}
+      windowLabel={tight ? `${formatRange(tight.range)} del medio` : "rango —"}
+      value={imbalance}
+      valueClass={signedClass(imbalance)}
+      detail={imbalancePhrase(imbalance)}
+      chart={<DepthChart ranges={ranges} />}
+    >
+      <p className="text-xs text-muted-foreground">
+        Compra {bid ? formatPrice(bid, priceDecimals) : "—"} · Venta{" "}
+        {ask ? formatPrice(ask, priceDecimals) : "—"}
       </p>
       <p className="text-xs text-muted-foreground">
-        Spread {spread ? formatPrice(spread, priceDecimals) : "—"}
+        Diferencia {spread ? formatPrice(spread, priceDecimals) : "—"}
+        {bidDepth !== null || askDepth !== null
+          ? ` · profundidad compra ${bidDepth ?? "—"} · venta ${askDepth ?? "—"}`
+          : ""}
       </p>
-      {status === "live" || status === "stale"
-        ? (reading?.ranges ?? []).map((range) => (
-            <p key={range.range} className="text-xs text-muted-foreground">
-              {formatRange(range.range)} · bid depth {range.bid_depth ?? "—"} · ask depth{" "}
-              {range.ask_depth ?? "—"} · imbalance {range.imbalance ?? "—"}
-            </p>
-          ))
-        : null}
     </Card>
   );
 }
@@ -160,61 +184,61 @@ function LiquidityCard({ flow, priceDecimals }: { flow: MarketFlow | null; price
 function SweepCard({ flow }: { flow: MarketFlow | null }) {
   const reading = flow?.sweeps;
   const status = reading?.status ?? "initializing";
-  const events = status === "live" || status === "stale" ? (reading?.events ?? []) : [];
+  const shown = showsNumbers(status);
+  const events = shown ? (reading?.events ?? []) : [];
+  const latest = events[0];
   return (
-    <Card title="Sweeps" status={status} hint={HINTS.sweeps}>
-      <p className="text-xs text-muted-foreground">
-        {reading ? `Window ${formatWindow(reading.window_ms)}` : "Window —"}
-      </p>
-      {events.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{emptyLabel(status)}</p>
-      ) : (
-        <ul className="grid gap-1">
-          {events.slice(0, 3).map((event) => (
-            <SweepRow key={event.trade_ids.join("-")} event={event} />
-          ))}
-        </ul>
-      )}
-    </Card>
-  );
-}
-
-function SweepRow({ event }: { event: SweepEvent }) {
-  return (
-    <li className={`text-xs ${sideClass(event.side)}`}>
-      <span className="uppercase">{event.kind}</span> {event.side} · {event.quantity} across{" "}
-      {event.prices.length} prices
-    </li>
+    <Card
+      title="Barridos"
+      status={status}
+      hint={HINTS.sweeps}
+      windowLabel={reading ? `ventana ${formatWindow(reading.window_ms)}` : "ventana —"}
+      value={latest ? latest.quantity : null}
+      valueClass={latest ? sideClass(latest.side) : undefined}
+      detail={latest ? sweepDetail(latest) : emptyLabel(status)}
+      chart={
+        <Bars
+          label="Cantidad de cada barrido"
+          bars={[...events].reverse().map((event) => ({
+            value: Number(event.quantity),
+            side: event.side,
+          }))}
+        />
+      }
+    />
   );
 }
 
 function AbsorptionCard({ flow }: { flow: MarketFlow | null }) {
   const reading = flow?.absorption;
   const status = reading?.status ?? "initializing";
-  const events = status === "live" || status === "stale" ? (reading?.events ?? []) : [];
+  const shown = showsNumbers(status);
+  const events = shown ? (reading?.events ?? []) : [];
+  const latest = events[0];
   return (
-    <Card title="Absorption" status={status} hint={HINTS.absorption}>
-      <p className="text-xs text-muted-foreground">
-        {reading ? `Window ${formatWindow(reading.window_ms)}` : "Window —"}
-      </p>
-      {events.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{emptyLabel(status)}</p>
-      ) : (
-        events.slice(0, 2).map((event) => <AbsorptionRow key={event.kind + event.aggressive_side} event={event} />)
-      )}
-    </Card>
-  );
-}
-
-function AbsorptionRow({ event }: { event: AbsorptionEvent }) {
-  return (
-    <div className={`text-xs ${sideClass(event.aggressive_side)}`}>
-      <p>
-        <span className="uppercase">{event.kind}</span> aggressive {event.aggressive_side}{" "}
-        {event.aggressive_quantity}
-      </p>
-      <p className="text-muted-foreground">{event.evidence[0]}</p>
-    </div>
+    <Card
+      title="Absorción"
+      status={status}
+      hint={HINTS.absorption}
+      windowLabel={reading ? `ventana ${formatWindow(reading.window_ms)}` : "ventana —"}
+      value={latest ? latest.aggressive_quantity : null}
+      valueClass={latest ? sideClass(latest.aggressive_side) : undefined}
+      detail={latest ? absorptionDetail(latest) : emptyLabel(status)}
+      chart={
+        latest ? (
+          <Bars
+            label="Cantidad agresiva y la del otro lado"
+            bars={[
+              { value: Number(latest.aggressive_quantity), side: latest.aggressive_side },
+              {
+                value: Number(latest.other_quantity),
+                side: latest.aggressive_side === "buy" ? "sell" : "buy",
+              },
+            ]}
+          />
+        ) : null
+      }
+    />
   );
 }
 
@@ -225,25 +249,35 @@ function DeltaCard({ flow }: { flow: MarketFlow | null }) {
   const delta = reading ? displayMetric(reading.delta, status) : null;
   const cvd = reading ? displayMetric(reading.cvd, cvdStatus) : null;
   const points =
-    cvdStatus === "live" || cvdStatus === "stale"
-      ? (reading?.cvd_points ?? []).map((point) => point.cvd)
-      : [];
+    showsNumbers(cvdStatus) ? (reading?.cvd_points ?? []).map((point) => point.cvd) : [];
+  const coverage =
+    showsNumbers(status) &&
+    reading?.known_side_percent !== null &&
+    reading?.known_side_percent !== undefined
+      ? reading.known_side_percent
+      : null;
   return (
-    <Card title="Delta / CVD" status={status} hint={HINTS.delta}>
-      <p className="text-[11px] text-muted-foreground">
-        Aggressive base quantity{reading ? ` · ${formatWindow(reading.window_ms)}` : ""}
-      </p>
-      <p className={`font-mono text-xl tabular-nums ${signedClass(delta)}`}>{delta ?? "—"}</p>
+    <Card
+      title="Delta / CVD"
+      status={status}
+      hint={HINTS.delta}
+      windowLabel={reading ? `ventana ${formatWindow(reading.window_ms)}` : "ventana —"}
+      value={delta}
+      valueClass={signedClass(delta)}
+      detail={deltaPhrase(delta)}
+      chart={<CvdChart values={points} />}
+    >
       <p className="text-xs text-muted-foreground">
         CVD <span className={signedClass(cvd)}>{cvd ?? "—"}</span>
-        {cvdStatus !== status ? <StatusText status={cvdStatus} /> : null}
+        {cvdStatus !== status ? (
+          <span className="ml-2">
+            <StatusText status={cvdStatus} />
+          </span>
+        ) : null}
       </p>
       <p className="text-xs text-muted-foreground">
-        {reading?.known_side_percent !== null && reading?.known_side_percent !== undefined
-          ? `${formatCoverage(reading.known_side_percent)} have a known side`
-          : "Known side —"}
+        {coverage !== null ? `${formatCoverage(coverage)} con lado conocido` : "lado conocido —"}
       </p>
-      <Sparkline values={points} positive={delta !== null && !delta.startsWith("-") && delta !== "0"} />
     </Card>
   );
 }
@@ -252,30 +286,47 @@ function Card({
   title,
   status,
   hint,
+  windowLabel,
+  value,
+  valueClass,
+  detail,
+  chart,
   children,
 }: {
   title: string;
   status: MetricStatus;
   hint: string;
-  children: ReactNode;
+  windowLabel: string;
+  value: string | null;
+  valueClass?: string;
+  detail: string;
+  chart: ReactNode;
+  children?: ReactNode;
 }) {
   return (
-    <article aria-label={title} data-status={status} className="rounded-lg border bg-card/40 p-3">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h3 className="text-sm font-medium">
-          {title}
-          <button
-            type="button"
-            className="ml-1 text-xs text-muted-foreground"
-            title={hint}
-            aria-label={hint}
-          >
-            ?
-          </button>
-        </h3>
+    <article aria-label={title} data-status={status} className="rounded-xl border bg-card/40 p-3">
+      <div className="mb-2 flex items-start justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-medium">
+            {title}
+            <button type="button" className="ml-1 text-xs text-muted-foreground" title={hint} aria-label={hint}>
+              ?
+            </button>
+          </h3>
+          <p className="text-[11px] text-muted-foreground">{windowLabel}</p>
+        </div>
         <StatusText status={status} />
       </div>
-      <div className="grid gap-1">{children}</div>
+      <div className="flex items-end justify-between gap-3">
+        <div className="min-w-0">
+          <p className={`font-mono text-2xl leading-none tabular-nums ${valueClass ?? ""}`}>
+            {value ?? "—"}
+          </p>
+          <p className={`mt-1 text-xs ${valueClass ?? "text-muted-foreground"}`}>{detail}</p>
+        </div>
+        {chart ? <div className="w-32 shrink-0">{chart}</div> : null}
+      </div>
+      {children ? <div className="mt-2 grid gap-1">{children}</div> : null}
     </article>
   );
 }
@@ -289,35 +340,158 @@ function StatusText({ status }: { status: MetricStatus }) {
         : status === "invalid"
           ? "text-[#d4655b]"
           : "text-muted-foreground";
-  return <span className={`text-[11px] tracking-wide uppercase ${tone}`}>{status}</span>;
+  return <span className={`text-[11px] tracking-wide uppercase ${tone}`}>{STATUS_LABEL[status]}</span>;
 }
 
-function Sparkline({ values, positive = false }: { values: string[]; positive?: boolean }) {
-  const numbers = values.map(Number).filter((value) => Number.isFinite(value));
-  if (numbers.length < 2) return null;
-  const min = Math.min(...numbers);
-  const max = Math.max(...numbers);
-  const span = max - min || 1;
-  const step = 100 / (numbers.length - 1);
-  const points = numbers
-    .map((value, index) => {
-      const x = index * step;
-      const y = 20 - ((value - min) / span) * 18;
-      return `${x.toFixed(2)},${y.toFixed(2)}`;
-    })
-    .join(" ");
-  const stroke = positive ? "#2fad90" : "currentColor";
+function ActivityChart({ values }: { values: string[] }) {
+  const numbers = finiteNumbers(values);
+  if (!numbers || numbers.length < 2) return null;
+  const path = linePoints(numbers);
+  const area = `0,36 ${path} 100,36`;
   return (
-    <svg viewBox="0 0 100 22" className="mt-1 h-6 w-full text-muted-foreground" aria-hidden="true">
-      <polyline fill="none" stroke={stroke} strokeWidth="1.5" points={points} />
+    <svg viewBox="0 0 100 36" className="h-14 w-full text-foreground" role="img" aria-label="Cantidad base por tramo">
+      <polygon points={area} fill="currentColor" opacity="0.12" />
+      <polyline fill="none" stroke="currentColor" strokeWidth="1.6" points={path} />
     </svg>
   );
 }
 
+function CvdChart({ values }: { values: string[] }) {
+  const numbers = finiteNumbers(values);
+  if (!numbers || numbers.length < 2) return null;
+  const coords = coordinates(numbers);
+  return (
+    <svg viewBox="0 0 100 36" className="h-14 w-full" role="img" aria-label="CVD de la sesión">
+      {coords.slice(1).map((point, index) => {
+        const previous = coords[index];
+        if (!previous) return null;
+        const rising = point.value > previous.value;
+        const falling = point.value < previous.value;
+        const stroke = rising ? BUY : falling ? SELL : "currentColor";
+        return (
+          <line
+            key={`${point.x}-${index}`}
+            x1={previous.x}
+            y1={previous.y}
+            x2={point.x}
+            y2={point.y}
+            stroke={stroke}
+            strokeWidth="1.6"
+          />
+        );
+      })}
+    </svg>
+  );
+}
+
+function Bars({
+  bars,
+  label,
+}: {
+  bars: { value: number; side: "buy" | "sell" | "neutral" }[];
+  label: string;
+}) {
+  const drawn = bars.filter((bar) => Number.isFinite(bar.value) && bar.value >= 0);
+  if (drawn.length === 0) return null;
+  const max = Math.max(...drawn.map((bar) => bar.value));
+  if (max <= 0) return null;
+  const width = 100 / drawn.length;
+  return (
+    <svg viewBox="0 0 100 36" className="h-14 w-full" role="img" aria-label={label}>
+      {drawn.map((bar, index) => {
+        const height = (bar.value / max) * 30;
+        const x = index * width + width * 0.18;
+        return (
+          <rect
+            key={`${bar.side}-${index}`}
+            x={x}
+            y={34 - height}
+            width={width * 0.64}
+            height={height}
+            rx="1"
+            fill={bar.side === "buy" ? BUY : bar.side === "sell" ? SELL : "currentColor"}
+          />
+        );
+      })}
+    </svg>
+  );
+}
+
+function DepthChart({ ranges }: { ranges: DepthRange[] }) {
+  const rows = ranges.flatMap((range) => {
+    const bid = range.bid_depth === null ? null : Number(range.bid_depth);
+    const ask = range.ask_depth === null ? null : Number(range.ask_depth);
+    if ((bid === null || !Number.isFinite(bid)) && (ask === null || !Number.isFinite(ask))) return [];
+    return [{ bid: bid !== null && Number.isFinite(bid) ? bid : null, ask: ask !== null && Number.isFinite(ask) ? ask : null }];
+  });
+  const max = Math.max(0, ...rows.flatMap((row) => [row.bid ?? 0, row.ask ?? 0]));
+  if (rows.length === 0 || max <= 0) return null;
+  const band = 100 / rows.length;
+  return (
+    <svg viewBox="0 0 100 36" className="h-14 w-full" role="img" aria-label="Profundidad de compra y de venta">
+      {rows.map((row, index) => {
+        const bidHeight = row.bid === null ? 0 : (row.bid / max) * 30;
+        const askHeight = row.ask === null ? 0 : (row.ask / max) * 30;
+        const x = index * band;
+        return (
+          <g key={index}>
+            {bidHeight > 0 ? (
+              <rect x={x + 2} y={34 - bidHeight} width={band / 2 - 3} height={bidHeight} rx="1" fill={BUY} />
+            ) : null}
+            {askHeight > 0 ? (
+              <rect x={x + band / 2 + 1} y={34 - askHeight} width={band / 2 - 3} height={askHeight} rx="1" fill={SELL} />
+            ) : null}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+function finiteNumbers(values: string[]): number[] | null {
+  if (values.length === 0) return null;
+  const numbers = values.map(Number);
+  if (numbers.some((value) => !Number.isFinite(value))) return null;
+  return numbers;
+}
+
+function coordinates(numbers: number[]): { x: number; y: number; value: number }[] {
+  const min = Math.min(...numbers);
+  const max = Math.max(...numbers);
+  const span = max - min || 1;
+  const step = numbers.length === 1 ? 0 : 100 / (numbers.length - 1);
+  return numbers.map((value, index) => ({
+    x: index * step,
+    y: 32 - ((value - min) / span) * 28,
+    value,
+  }));
+}
+
+function linePoints(numbers: number[]): string {
+  return coordinates(numbers)
+    .map((point) => `${point.x.toFixed(2)},${point.y.toFixed(2)}`)
+    .join(" ");
+}
+
+function showsNumbers(status: MetricStatus): boolean {
+  return status === "live" || status === "stale";
+}
+
 function emptyLabel(status: MetricStatus): string {
-  if (status === "live") return "None in this window";
-  if (status === "stale") return "No reading in the retained window";
+  if (status === "live") return "ninguno en esta ventana";
+  if (status === "stale") return "sin lectura en la ventana retenida";
   return "—";
+}
+
+function sideWord(side: AggressorSide | "buy" | "sell"): string {
+  if (side === "buy") return "compra";
+  if (side === "sell") return "venta";
+  return "lado desconocido";
+}
+
+function barSide(side: AggressorSide): "buy" | "sell" | "neutral" {
+  if (side === "buy" || side === "sell") return side;
+  return "neutral";
 }
 
 function sideClass(side: AggressorSide | "buy" | "sell"): string {
@@ -333,22 +507,64 @@ function signedClass(value: string | null): string {
   return amount > 0 ? "text-[#2fad90]" : "text-[#d4655b]";
 }
 
+function latestDetail(trade: LargeTrade, priceDecimals: number): string {
+  return `${sideWord(trade.aggressor_side)} · ${formatPrice(trade.price, priceDecimals)} · ${formatClock(trade.timestamp_ms)}`;
+}
+
+function sweepDetail(event: SweepEvent): string {
+  const kind = event.kind === "confirmed" ? "confirmado" : "heurístico";
+  return `${kind} · ${sideWord(event.side)} · ${event.prices.length} precios`;
+}
+
+function absorptionDetail(event: AbsorptionEvent): string {
+  const kind = event.kind === "confirmed" ? "confirmada" : "potencial";
+  return `${kind} · ${sideWord(event.aggressive_side)} · no es una señal`;
+}
+
+function imbalancePhrase(value: string | null): string {
+  if (value === null) return "desequilibrio —";
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return "desequilibrio —";
+  if (amount > 0) return "más liquidez compradora";
+  if (amount < 0) return "más liquidez vendedora";
+  return "equilibrada";
+}
+
+function deltaPhrase(value: string | null): string {
+  if (value === null) return "delta —";
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return "delta —";
+  if (amount > 0) return "mandan las compras";
+  if (amount < 0) return "mandan las ventas";
+  return "sin diferencia";
+}
+
 function formatWindow(ms: number): string {
-  if (ms % 60_000 === 0) return `${ms / 60_000}m window`;
-  if (ms % 1_000 === 0) return `${ms / 1_000}s window`;
-  return `${ms} ms window`;
+  if (ms % 3_600_000 === 0) {
+    const hours = ms / 3_600_000;
+    return hours === 1 ? "1 hora" : `${hours} horas`;
+  }
+  if (ms % 60_000 === 0) {
+    const minutes = ms / 60_000;
+    return minutes === 1 ? "1 min" : `${minutes} min`;
+  }
+  if (ms % 1_000 === 0) {
+    const seconds = ms / 1_000;
+    return seconds === 1 ? "1 s" : `${seconds} s`;
+  }
+  return `${ms} ms`;
 }
 
 function formatRange(value: string): string {
   const amount = Number(value);
   if (!Number.isFinite(amount)) return value;
-  return `${(amount * 100).toFixed(2)}% around mid`;
+  return `${(amount * 100).toFixed(2)} %`;
 }
 
 function formatCoverage(value: string): string {
   const amount = Number(value);
   if (!Number.isFinite(amount)) return value;
-  return `${Math.round(amount * 100)}%`;
+  return `${Math.round(amount * 100)} %`;
 }
 
 function formatClock(timestampMs: number): string {

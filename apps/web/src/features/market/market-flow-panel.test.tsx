@@ -82,42 +82,54 @@ describe("market flow panel", () => {
 
   it("shows a live executed quantity and explains the metric", () => {
     render(<MarketFlowPanel flow={flow("live", "3.5")} priceDecimals={2} />);
-    const volume = screen.getByRole("article", { name: "Volume" });
+    const volume = screen.getByRole("article", { name: "Volumen" });
     expect(volume).toHaveAttribute("data-status", "live");
     expect(volume).toHaveTextContent("3.5");
-    expect(volume).toHaveTextContent("Executed base quantity");
+    expect(volume).toHaveTextContent("cantidad base");
+    expect(volume).toHaveTextContent("en vivo");
+    expect(screen.getByRole("img", { name: "Cantidad base por tramo" })).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /Base quantity of executed trades/ }),
+      screen.getByRole("button", { name: /Cantidad base de operaciones ejecutadas/ }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("article", { name: "Liquidity waiting" })).toHaveTextContent("Bid");
-    expect(screen.getByRole("article", { name: "Liquidity waiting" })).toHaveTextContent("bid depth 4");
-    expect(screen.getByText("buy").closest("li")).toHaveClass("text-[#2fad90]");
+    const liquidity = screen.getByRole("article", { name: "Liquidez esperando" });
+    expect(liquidity).toHaveTextContent("Compra");
+    expect(liquidity).toHaveTextContent("profundidad compra 4");
+    expect(screen.getByRole("img", { name: "Profundidad de compra y de venta" })).toBeInTheDocument();
+    expect(screen.getByText(/compra · 15.00/)).toHaveClass("text-[#2fad90]");
+    expect(screen.getByRole("img", { name: "Tamaño de las operaciones grandes" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "CVD de la sesión" })).toBeInTheDocument();
   });
 
   it("labels a stale quantity as stale and hides unavailable numbers", () => {
     const { rerender } = render(<MarketFlowPanel flow={flow("stale", "3.5")} priceDecimals={2} />);
-    const stale = screen.getByRole("article", { name: "Volume" });
+    const stale = screen.getByRole("article", { name: "Volumen" });
     expect(stale).toHaveAttribute("data-status", "stale");
     expect(stale).toHaveTextContent("3.5");
-    expect(stale).toHaveTextContent("stale");
+    expect(stale).toHaveTextContent("desactualizado");
     expect(stale).not.toHaveAttribute("data-status", "live");
+    expect(screen.getByRole("img", { name: "Cantidad base por tramo" })).toBeInTheDocument();
 
     rerender(<MarketFlowPanel flow={flow("unavailable", "9.99")} priceDecimals={2} />);
-    const hidden = screen.getByRole("article", { name: "Volume" });
+    const hidden = screen.getByRole("article", { name: "Volumen" });
     expect(hidden).toHaveAttribute("data-status", "unavailable");
+    expect(hidden).toHaveTextContent("no disponible");
     expect(hidden).not.toHaveTextContent("9.99");
     expect(hidden).toHaveTextContent("—");
-    expect(screen.getByRole("article", { name: "Liquidity waiting" })).not.toHaveTextContent("14.50");
+    expect(screen.queryByRole("img", { name: "Cantidad base por tramo" })).not.toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Liquidez esperando" })).not.toHaveTextContent("14.50");
+    expect(screen.queryByRole("img", { name: "Profundidad de compra y de venta" })).not.toBeInTheDocument();
     expect(screen.getByRole("article", { name: "Delta / CVD" })).not.toHaveTextContent("1.25");
+    expect(screen.queryByRole("img", { name: "CVD de la sesión" })).not.toBeInTheDocument();
   });
 
   it("starts empty instead of inventing readings", () => {
     render(<MarketFlowPanel flow={null} priceDecimals={2} />);
-    expect(screen.getByRole("article", { name: "Sweeps" })).toHaveAttribute(
+    expect(screen.getByRole("article", { name: "Barridos" })).toHaveAttribute(
       "data-status",
       "initializing",
     );
-    expect(screen.getByRole("article", { name: "Absorption" })).toHaveTextContent("—");
+    expect(screen.getByRole("article", { name: "Absorción" })).toHaveTextContent("—");
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(screen.queryByText("0")).not.toBeInTheDocument();
   });
 });

@@ -242,32 +242,32 @@ describe("market dashboard races", () => {
     FakeWebSocket.latest?.open();
     FakeWebSocket.latest?.receive(JSON.stringify({ type: "market_flow", flow: dashboardFlow(1, "15") }));
     await waitFor(() => expect(screen.getByText("Last trade")).toBeInTheDocument());
-    expect(screen.getByRole("article", { name: "Volume" })).toHaveTextContent("3.5");
+    expect(screen.getByRole("article", { name: "Volumen" })).toHaveTextContent("3.5");
     expect(screen.queryByText("Candle close")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "5m" }));
-    expect(screen.getByRole("article", { name: "Volume" })).toHaveTextContent("3.5");
+    expect(screen.getByRole("article", { name: "Volumen" })).toHaveTextContent("3.5");
     expect(screen.getByText("Last trade")).toBeInTheDocument();
 
     FakeWebSocket.latest?.receive(
       JSON.stringify({ type: "market_flow", flow: dashboardFlow(9, "99", "8.25") }),
     );
-    expect(screen.getByRole("article", { name: "Volume" })).toHaveTextContent("3.5");
-    expect(screen.getByRole("article", { name: "Volume" })).not.toHaveTextContent("8.25");
+    expect(screen.getByRole("article", { name: "Volumen" })).toHaveTextContent("3.5");
+    expect(screen.getByRole("article", { name: "Volumen" })).not.toHaveTextContent("8.25");
     expect(screen.queryByText("99.00")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Instrument" }));
     await user.click(screen.getByText("BTC"));
     await waitFor(() =>
-      expect(screen.getByRole("article", { name: "Volume" })).not.toHaveTextContent("3.5"),
+      expect(screen.getByRole("article", { name: "Volumen" })).not.toHaveTextContent("3.5"),
     );
-    expect(screen.getByRole("article", { name: "Volume" })).toHaveAttribute("data-status", "initializing");
+    expect(screen.getByRole("article", { name: "Volumen" })).toHaveAttribute("data-status", "initializing");
 
     FakeWebSocket.latest?.receive(
       JSON.stringify({ type: "market_flow", flow: dashboardFlow(2, "20", "8.25") }),
     );
     await waitFor(() =>
-      expect(screen.getByRole("article", { name: "Volume" })).toHaveTextContent("8.25"),
+      expect(screen.getByRole("article", { name: "Volumen" })).toHaveTextContent("8.25"),
     );
   });
 });
