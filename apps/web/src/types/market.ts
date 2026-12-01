@@ -37,6 +37,28 @@ export type Candle = {
   last_trade_id: number | null;
 };
 
+export type OrderBookStatus = "syncing" | "live" | "invalid" | "resyncing" | "disconnected";
+
+export type OrderBookLevel = {
+  price: string;
+  size: string;
+  cumulative: string;
+};
+
+export type OrderBookState = {
+  exchange: string;
+  market_id: number;
+  status: OrderBookStatus;
+  nonce: number | null;
+  best_bid: string | null;
+  best_ask: string | null;
+  spread: string | null;
+  mid_price: string | null;
+  bids: OrderBookLevel[];
+  asks: OrderBookLevel[];
+  detail: string | null;
+};
+
 export type FeedConnection = "connecting" | "connected" | "reconnecting" | "disconnected";
 
 export type FeedStatus = {

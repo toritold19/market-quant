@@ -118,6 +118,61 @@ describe("market socket", () => {
     socket.close();
   });
 
+  it("delivers order book state separately from candles", () => {
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    const candles: string[] = [];
+    const books: string[] = [];
+    const socket = openMarketSocket({
+      onStatus: () => {},
+      onCandle: (candle) => candles.push(candle.close),
+      onOrderBook: (book) => books.push(book.status),
+      onResync: () => {},
+      onError: () => {},
+    });
+    const current = FakeWebSocket.instances[0];
+    current?.open();
+    current?.receive(
+      JSON.stringify({
+        type: "order_book",
+        order_book: {
+          exchange: "lighter",
+          market_id: 1,
+          status: "invalid",
+          nonce: null,
+          best_bid: null,
+          best_ask: null,
+          spread: null,
+          mid_price: null,
+          bids: [],
+          asks: [],
+          detail: "nonce gap",
+        },
+      }),
+    );
+    current?.receive(
+      JSON.stringify({
+        type: "candle",
+        candle: {
+          exchange: "lighter",
+          market_id: 1,
+          resolution: "1m",
+          open_time: "2026-11-30T15:50:00Z",
+          open_time_ms: 60_000,
+          open: "1",
+          high: "1",
+          low: "1",
+          close: "8",
+          base_volume: "1",
+          quote_volume: "1",
+          last_trade_id: null,
+        },
+      }),
+    );
+    expect(books).toEqual(["invalid"]);
+    expect(candles).toEqual(["8"]);
+    socket.close();
+  });
+
   it("ignores messages after close and does not reconnect a closed socket", () => {
     vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeWebSocket);

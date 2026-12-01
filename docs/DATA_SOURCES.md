@@ -60,13 +60,26 @@ Unsubscribe uses the same channel string and `"type": "unsubscribe"`, matching t
 
 The service sends WebSocket ping frames every 50 seconds. The docs require some frame at least every 2 minutes. Ping frames do not count toward the client message limit; a JSON `{"type":"ping"}` would.
 
+## Live order book
+
+Subscribe:
+
+```json
+{"type": "subscribe", "channel": "order_book/{market_id}"}
+```
+
+`subscribed/order_book` is the acknowledgement and a full snapshot. `update/order_book` is not an acknowledgement. Response channels use a colon, for example `order_book:0`. Each message carries an `order_book` object with `bids` and `asks`. A level is `{price, size}`, both decimal strings. `size` is the new total at that price. A size of zero removes the level. An update lists only the levels that changed; an empty side means that side did not change.
+
+Continuity uses `nonce`. An update is applied only when its `begin_nonce` equals the previous message's `nonce` and the new `nonce` is greater. `offset` is not a sequence and is ignored. A duplicate nonce, a gap, a missing nonce, an out-of-order update, or a snapshot that cannot be parsed invalidates the book. Recovery is the documented one: unsubscribe, subscribe, and wait for a new `subscribed/order_book`. The book is not published as live until that snapshot applies.
+
+The service sends the browser a full order book state (`type: "order_book"`), not Lighter deltas. Levels are included only while the state is `live`.
+
 ## Channels identified and not subscribed
 
 These public channels are documented and are not used by this milestone:
 
 | Subscribe channel | Purpose |
 | --- | --- |
-| `order_book/{market_id}` | Snapshot, then level deltas. Continuity is `begin_nonce` against the previous `nonce`. |
 | `trade/{market_id}` | Trade updates |
 | `market_stats/all` | Mark, index, funding, and 24h stats |
 
@@ -90,8 +103,10 @@ This process keeps one upstream socket. Instrument metadata is cached for 60 sec
 | GET | `/api/exchanges` | Providers and their resolutions |
 | GET | `/api/instruments` | Discovered instruments. Lookup is `(exchange, market_id)` |
 | GET | `/api/candles` | Normalized candle history |
-| WS | `/ws` | `subscribe` / `unsubscribe`, then `status`, `subscribed`, `candle`, and `error` messages |
+| WS | `/ws` | `subscribe` / `unsubscribe`, then `status`, `subscribed`, `candle`, `order_book`, and `error` messages |
 
-`subscribed` is sent to the browser only after the upstream `subscribed/candle` acknowledgement. A candle for a channel that is not confirmed is not forwarded. Each browser socket has its own sender and a queue of 32 messages; a full queue drops the oldest message so one slow client cannot block the others or grow without a bound.
+`subscribed` is sent to the browser only after the upstream `subscribed/candle` acknowledgement. A candle for a channel that is not confirmed is not forwarded. `order_book` is a separate message. It is not a candle. Its `status` is `syncing`, `live`, `invalid`, `resyncing`, or `disconnected`, and levels are omitted unless the status is `live`.
+
+Each browser socket has its own sender and a queue of 32 messages for candles, status, and errors. A full queue drops the oldest of those messages. Order book state is not placed on that queue. The socket keeps only the latest full book, so a slow client cannot drop an invalidation or keep showing an older book as live.
 
 `daily_price_change` is a Lighter double without a documented unit. Samples on active markets match percentage points, and the console prints it as a 24h percent.

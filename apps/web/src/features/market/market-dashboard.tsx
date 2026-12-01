@@ -12,11 +12,12 @@ import {
   chooseInitialInstrument,
 } from "@/features/market/format";
 import { InstrumentSelect } from "@/features/market/instrument-select";
+import { OrderBookDebug } from "@/features/market/order-book-debug";
 import { createMarketSession } from "@/features/market/market-session";
 import { priceSourceLabel, selectDisplayedPrice } from "@/features/market/price";
 import { fetchCandles, fetchExchanges, fetchInstruments } from "@/services/market";
 import { openMarketSocket, type MarketSocket } from "@/services/market-socket";
-import type { Candle, ExchangeInfo, FeedStatus, Instrument } from "@/types/market";
+import type { Candle, ExchangeInfo, FeedStatus, Instrument, OrderBookState } from "@/types/market";
 
 export function MarketDashboard() {
   const [exchanges, setExchanges] = useState<ExchangeInfo[]>([]);
@@ -32,6 +33,7 @@ export function MarketDashboard() {
   const [lastCandle, setLastCandle] = useState<Candle | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [feed, setFeed] = useState<FeedStatus>({ connection: "connecting", detail: null });
+  const [orderBook, setOrderBook] = useState<OrderBookState | null>(null);
 
   const chartRef = useRef<CandleChartHandle>(null);
   const socketRef = useRef<MarketSocket | null>(null);
@@ -58,6 +60,10 @@ export function MarketDashboard() {
         if (!bar) return;
         chartRef.current?.upsert(bar);
         setLastCandle(candle);
+      },
+      onOrderBook: (next) => {
+        if (next.market_id !== instrumentIdRef.current) return;
+        setOrderBook(next);
       },
       onResync: () => reloadRef.current(),
       onError: (message) => setFeed((current) => ({ ...current, detail: message })),
@@ -320,6 +326,16 @@ export function MarketDashboard() {
           />
         ) : null}
       </section>
+      <OrderBookDebug
+        book={
+          orderBook !== null &&
+          orderBook.exchange === exchangeId &&
+          orderBook.market_id === instrumentId
+            ? orderBook
+            : null
+        }
+        priceDecimals={instrument?.price_decimals ?? 2}
+      />
       <Attribution />
     </div>
   );

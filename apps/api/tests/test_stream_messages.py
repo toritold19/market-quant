@@ -116,7 +116,7 @@ def test_stream_errors_and_unrelated_channels() -> None:
     assert error.detail == "invalid channel"
     assert parse_lighter_message({"type": "connected"}).kind == "connected"
     assert parse_lighter_message({"type": "pong"}).kind == "pong"
-    ignored = parse_lighter_message({"type": "update/order_book", "channel": "order_book:0"})
+    ignored = parse_lighter_message({"type": "update/trade", "channel": "trade:0"})
     assert ignored.kind == "ignored"
     assert parse_lighter_message(["nope"]).kind == "ignored"
 

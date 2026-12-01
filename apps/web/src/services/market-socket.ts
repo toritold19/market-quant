@@ -1,8 +1,9 @@
-import type { Candle, FeedConnection, FeedStatus } from "@/types/market";
+import type { Candle, FeedConnection, FeedStatus, OrderBookState } from "@/types/market";
 
 type Listener = {
   onStatus: (status: FeedStatus) => void;
   onCandle: (candle: Candle) => void;
+  onOrderBook?: (book: OrderBookState) => void;
   onResync: () => void;
   onError: (message: string) => void;
 };
@@ -13,6 +14,7 @@ export type MarketSocket = {
 };
 
 const FEED_STATES = new Set(["connecting", "connected", "reconnecting", "disconnected"]);
+const BOOK_STATES = new Set(["syncing", "live", "invalid", "resyncing", "disconnected"]);
 
 export function openMarketSocket(listener: Listener): MarketSocket {
   let socket: WebSocket | null = null;
@@ -134,6 +136,10 @@ function handleMessage(
   }
   if (payload.type === "candle" && isCandle(payload.candle)) {
     listener.onCandle(payload.candle);
+    return;
+  }
+  if (payload.type === "order_book" && isOrderBook(payload.order_book)) {
+    listener.onOrderBook?.(payload.order_book);
   }
 }
 
@@ -143,6 +149,36 @@ function isFeedState(value: unknown): value is FeedStatus["connection"] {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function isOrderBook(value: unknown): value is OrderBookState {
+  if (!isRecord(value)) return false;
+  if (typeof value.exchange !== "string" || typeof value.market_id !== "number") return false;
+  if (typeof value.status !== "string" || !BOOK_STATES.has(value.status)) return false;
+  if (!isLevelList(value.bids) || !isLevelList(value.asks)) return false;
+  return (
+    isNullableString(value.best_bid) &&
+    isNullableString(value.best_ask) &&
+    isNullableString(value.spread) &&
+    isNullableString(value.mid_price) &&
+    (value.nonce === null || typeof value.nonce === "number") &&
+    (value.detail === null || typeof value.detail === "string" || value.detail === undefined)
+  );
+}
+
+function isLevelList(value: unknown): value is OrderBookState["bids"] {
+  if (!Array.isArray(value)) return false;
+  return value.every(
+    (level) =>
+      isRecord(level) &&
+      typeof level.price === "string" &&
+      typeof level.size === "string" &&
+      typeof level.cumulative === "string",
+  );
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
 }
 
 function isCandle(value: unknown): value is Candle {
