@@ -1,10 +1,13 @@
-import type { Instrument } from "@/types/market";
+import type { Instrument, InstrumentPreference } from "@/types/market";
+
+const QUOTE_SUFFIXES = new Set(["USD", "EUR", "GBP", "JPY", "USDT", "USDC", "BTC"]);
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /**
- * Pick the initial instrument without comparing volumes denominated in
- * different quote assets.
+ * Pick the initial instrument. A configured exchange and symbol win when that
+ * market is in the catalog. Otherwise the choice does not compare volumes
+ * denominated in different quote assets.
  *
  * `daily_quote_volume` is the quote asset identified by `quote_asset_id`.
  * Lighter's order book details do not include a verified USD-equivalent
@@ -14,7 +17,14 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
  * quote asset id, not by volume. Instruments with no quote asset id are not
  * volume-ranked.
  */
-export function chooseInitialInstrument(instruments: Instrument[]): Instrument | null {
+export function chooseInitialInstrument(
+  instruments: Instrument[],
+  preference?: InstrumentPreference | null,
+): Instrument | null {
+  if (preference?.exchange && preference.symbol) {
+    const preferred = choosePreferred(instruments, preference);
+    if (preferred) return preferred;
+  }
   if (instruments.length === 0) return null;
   const groups = new Map<string, Instrument[]>();
   const ungrouped: Instrument[] = [];
@@ -39,6 +49,36 @@ export function chooseInitialInstrument(instruments: Instrument[]): Instrument |
     return left[0].localeCompare(right[0]);
   });
   return highestVolume(grouped[0][1]);
+}
+
+function choosePreferred(
+  instruments: Instrument[],
+  preference: InstrumentPreference,
+): Instrument | null {
+  const matches = instruments.filter(
+    (instrument) =>
+      instrument.exchange === preference.exchange &&
+      symbolMatches(instrument.symbol, preference.symbol),
+  );
+  if (matches.length === 0) return null;
+  const perps = matches.filter((instrument) => instrument.kind === "perp");
+  const pool = perps.length > 0 ? perps : matches;
+  return [...pool].sort((left, right) => {
+    const bySymbol = left.symbol.localeCompare(right.symbol);
+    if (bySymbol !== 0) return bySymbol;
+    return left.market_id - right.market_id;
+  })[0] ?? null;
+}
+
+export function symbolMatches(symbol: string, token: string): boolean {
+  if (!symbol || !token) return false;
+  const upper = symbol.toUpperCase();
+  const wanted = token.toUpperCase();
+  if (upper === wanted) return true;
+  const parts = upper.split(/[^A-Za-z0-9]+/).filter((part) => part.length > 0);
+  if (parts[0] === wanted) return true;
+  if (upper.startsWith(wanted) && QUOTE_SUFFIXES.has(upper.slice(wanted.length))) return true;
+  return false;
 }
 
 function quoteGroupKey(instrument: Instrument): string | null {

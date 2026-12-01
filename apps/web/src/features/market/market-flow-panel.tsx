@@ -45,14 +45,9 @@ export function MarketFlowPanel({
   priceDecimals: number;
 }) {
   return (
-    <section aria-label="Flujo del mercado" className="border-b border-white/10 px-3 py-2">
-      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-xs font-medium tracking-wide uppercase">Flujo del mercado</h2>
-        <p className="text-[11px] text-[#8a8880]">
-          Operaciones ejecutadas, liquidez del libro y lecturas derivadas van por separado.
-        </p>
-      </div>
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
+    <section aria-label="Flujo del mercado" className="border-b border-white/10 px-3 py-1">
+      <h2 className="mb-1 text-[11px] font-medium tracking-wide uppercase">Flujo del mercado</h2>
+      <div className="grid gap-1 sm:grid-cols-2 lg:grid-cols-6">
         <VolumeCard flow={flow} />
         <LargeTradeCard flow={flow} priceDecimals={priceDecimals} />
         <LiquidityCard flow={flow} priceDecimals={priceDecimals} />

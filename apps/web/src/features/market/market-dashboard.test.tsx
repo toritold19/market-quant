@@ -22,6 +22,7 @@ vi.mock("@/features/chart/candle-chart", () => {
         upsert(bar: ChartBar) {
           chartEvents.push({ type: "upsert", times: [bar.time] });
         },
+        setOverlays() {},
       }));
       return <div data-testid="chart" />;
     },

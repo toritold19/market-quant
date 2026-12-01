@@ -1,12 +1,20 @@
 """HTTP and WebSocket routes for the market console."""
 
 import json
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Query, Request, WebSocket, WebSocketDisconnect
 
 from app.core.errors import AppError
 from app.domain.models import Candle, ExchangeInfo, Instrument
+from app.domain.profiles import InstrumentPreference, initial_preference
 from app.domain.resolutions import RESOLUTIONS
+from app.domain.sessions import (
+    SESSION_CANDLE_LIMIT,
+    SESSION_RESOLUTION,
+    SessionSnapshot,
+    build_session_snapshot,
+)
 from app.market_data.protocol import InvalidClientMessage, SubscribeCommand, parse_client_message
 
 router = APIRouter()
@@ -70,6 +78,42 @@ async def get_instrument(
     if instrument is None:
         raise AppError(f"No instrument with market id {market_id}", status_code=404)
     return instrument
+
+
+@router.get("/api/preferences", response_model=InstrumentPreference)
+async def initial_instrument(request: Request) -> InstrumentPreference:
+    settings = request.app.state.settings
+    return initial_preference(
+        settings.initial_instrument_exchange,
+        settings.initial_instrument_symbol,
+    )
+
+
+@router.get("/api/sessions", response_model=SessionSnapshot)
+async def get_sessions(
+    request: Request,
+    market_id: int = Query(ge=0),
+    exchange: str = Query(default=EXCHANGE_ID),
+) -> SessionSnapshot:
+    _require_exchange(exchange)
+    instrument = await request.app.state.catalog.get(exchange, market_id)
+    if instrument is None:
+        raise AppError(f"No instrument with market id {market_id}", status_code=404)
+    settings = request.app.state.settings
+    limit = min(SESSION_CANDLE_LIMIT, settings.candle_max_limit)
+    candles = await request.app.state.history.get_candles(
+        exchange,
+        market_id,
+        SESSION_RESOLUTION,
+        limit,
+    )
+    now_ms = int(datetime.now(tz=UTC).timestamp() * 1000)
+    return build_session_snapshot(
+        instrument,
+        candles,
+        now_ms=now_ms,
+        resolution=SESSION_RESOLUTION,
+    )
 
 
 @router.get("/api/candles", response_model=list[Candle])

@@ -1,5 +1,8 @@
+import { useState } from "react";
 import { liveOrderBook } from "@/features/market/order-book-view";
 import { formatPrice } from "@/features/market/format";
+import { formatInZone } from "@/features/market/session-levels";
+import type { ActivityEvent } from "@/features/market/session-levels";
 import type { MarketFlow, OrderBookState } from "@/types/market";
 
 const VISIBLE = 8;
@@ -15,39 +18,70 @@ export function TerminalRail({
   priceDecimals: number;
   sizeDecimals: number;
 }) {
+  const [tab, setTab] = useState<"book" | "trades">("book");
   return (
     <div className="grid min-w-0 gap-2 p-2">
-      <BookPane book={book} priceDecimals={priceDecimals} sizeDecimals={sizeDecimals} />
-      <TradePane flow={flow} priceDecimals={priceDecimals} sizeDecimals={sizeDecimals} />
+      <div className="flex gap-1" role="tablist" aria-label="Libro y operaciones">
+        <TabButton active={tab === "book"} onClick={() => setTab("book")}>
+          Libro
+        </TabButton>
+        <TabButton active={tab === "trades"} onClick={() => setTab("trades")}>
+          Operaciones
+        </TabButton>
+      </div>
+      {tab === "book" ? (
+        <BookPane book={book} priceDecimals={priceDecimals} sizeDecimals={sizeDecimals} />
+      ) : (
+        <TradePane flow={flow} priceDecimals={priceDecimals} sizeDecimals={sizeDecimals} />
+      )}
     </div>
   );
 }
 
-export function ActivityTimeline({
-  flow,
-  priceDecimals,
-  sizeDecimals,
+function TabButton({
+  active,
+  onClick,
+  children,
 }: {
-  flow: MarketFlow | null;
-  priceDecimals: number;
-  sizeDecimals: number;
+  active: boolean;
+  onClick: () => void;
+  children: string;
 }) {
-  const rows = timelineRows(flow, priceDecimals, sizeDecimals);
   return (
-    <details className="border-t border-white/10">
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      className={`border px-2 py-0.5 text-[11px] uppercase ${active ? "border-[#c4a574] text-[#d9d6c8]" : "border-white/10 text-[#8a8880]"}`}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function ActivityTimeline({
+  events,
+  open,
+}: {
+  events: ActivityEvent[];
+  open: boolean;
+}) {
+  return (
+    <details className="border-t border-white/10" open={open}>
       <summary className="cursor-pointer px-3 py-1.5 text-[11px] tracking-wide text-[#8a8880] uppercase">
-        Actividad {rows.length > 0 ? `· ${rows.length}` : ""}
+        Actividad {events.length > 0 ? `· ${events.length}` : ""}
       </summary>
-      {rows.length === 0 ? (
+      {events.length === 0 ? (
         <p className="px-3 pb-2 text-xs text-[#8a8880]">Sin eventos con datos de origen.</p>
       ) : (
-        <ol className="max-h-40 overflow-auto px-3 pb-2">
-          {rows.map((row) => (
-            <li key={row.key} className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-2 border-t border-white/5 py-1 text-[11px]">
-              <span className="font-mono text-[#8a8880]">{row.time}</span>
-              <span className="min-w-0">
-                <span className={row.tone}>{row.label}</span>
-                <span className="text-[#b7b6b0]"> · {row.detail}</span>
+        <ol className={open ? "max-h-80 overflow-auto px-3 pb-2" : "max-h-40 overflow-auto px-3 pb-2"}>
+          {events.map((event) => (
+            <li key={event.id} className="border-t border-white/5 py-1 text-[11px]">
+              <span className="font-mono text-[#8a8880]">{formatInZone(event.timestampMs, "UTC")} UTC</span>
+              <span className={`ml-2 ${event.tone}`}>{event.label}</span>
+              <span className="mt-0.5 block text-[#8a8880]">
+                Fuente: {event.source}. {event.evidence.join(" · ")}
               </span>
             </li>
           ))}
@@ -186,51 +220,6 @@ function TradePane({
       )}
     </section>
   );
-}
-
-function timelineRows(flow: MarketFlow | null, priceDecimals: number, sizeDecimals: number) {
-  if (!flow) return [];
-  const rows: { key: string; time: string; label: string; detail: string; tone: string; stamp: number }[] = [];
-  for (const trade of flow.large_trades.trades ?? []) {
-    rows.push({
-      key: `large-${trade.trade_id}`,
-      stamp: trade.timestamp_ms,
-      time: formatClock(trade.timestamp_ms),
-      label: `Grande · ${sideWord(trade.aggressor_side)}`,
-      detail: `${formatPrice(trade.price, priceDecimals)} · ${trimDecimal(trade.quantity, sizeDecimals)}`,
-      tone: sideTone(trade.aggressor_side),
-    });
-  }
-  for (const event of flow.sweeps.events ?? []) {
-    const prices = event.prices;
-    const range =
-      prices.length > 1
-        ? `${formatPrice(prices[0] ?? "", priceDecimals)}–${formatPrice(prices[prices.length - 1] ?? "", priceDecimals)}`
-        : "—";
-    rows.push({
-      key: `sweep-${event.trade_ids.join("-")}`,
-      stamp: event.ended_ms,
-      time: formatClock(event.ended_ms),
-      label: `Barrido ${event.kind === "confirmed" ? "confirmado" : "potencial"} · ${sideWord(event.side)}`,
-      detail: `${range} · ${trimDecimal(event.quantity, sizeDecimals)} · ${event.evidence[0] ?? "sin evidencia"}`,
-      tone: sideTone(event.side),
-    });
-  }
-  for (const event of flow.absorption.events ?? []) {
-    const low = event.price_low;
-    const high = event.price_high;
-    const range =
-      low && high ? `${formatPrice(low, priceDecimals)}–${formatPrice(high, priceDecimals)}` : "—";
-    rows.push({
-      key: `absorb-${event.started_ms ?? "na"}-${event.aggressive_side}`,
-      stamp: event.ended_ms ?? 0,
-      time: event.ended_ms ? formatClock(event.ended_ms) : "—",
-      label: `Absorción ${event.kind === "confirmed" ? "confirmada" : "potencial"} · ${sideWord(event.aggressive_side)}`,
-      detail: `${range} · ${trimDecimal(event.aggressive_quantity, sizeDecimals)} · ${event.evidence[0] ?? "sin evidencia"}`,
-      tone: sideTone(event.aggressive_side),
-    });
-  }
-  return rows.sort((left, right) => right.stamp - left.stamp);
 }
 
 function bookStatus(book: OrderBookState | null): string {

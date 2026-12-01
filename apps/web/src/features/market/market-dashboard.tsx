@@ -17,7 +17,9 @@ import { MarketFlowPanel } from "@/features/market/market-flow-panel";
 import { ActivityTimeline, TerminalRail } from "@/features/market/terminal-rail";
 import { createMarketSession } from "@/features/market/market-session";
 import { priceSourceLabel, selectDisplayedPrice } from "@/features/market/price";
-import { fetchCandles, fetchExchanges, fetchInstruments } from "@/services/market";
+import { browserTimeZone, buildActivityEvents, overlayLines, type OverlayId } from "@/features/market/session-levels";
+import { OverlayBar, OverviewStrip, SessionBoard } from "@/features/market/workspace";
+import { fetchCandles, fetchExchanges, fetchInitialPreference, fetchInstruments, fetchSessions } from "@/services/market";
 import { openMarketSocket, type MarketSocket } from "@/services/market-socket";
 import type {
   Candle,
@@ -26,7 +28,10 @@ import type {
   Instrument,
   MarketFlow,
   OrderBookState,
+  SessionSnapshot,
 } from "@/types/market";
+
+type WorkspaceView = "mercado" | "flujo" | "sesiones" | "eventos";
 
 export function MarketDashboard() {
   const [exchanges, setExchanges] = useState<ExchangeInfo[]>([]);
@@ -46,6 +51,10 @@ export function MarketDashboard() {
   const [railOpen, setRailOpen] = useState(false);
   const [orderBook, setOrderBook] = useState<OrderBookState | null>(null);
   const [marketFlow, setMarketFlow] = useState<MarketFlow | null>(null);
+  const [view, setView] = useState<WorkspaceView>("mercado");
+  const [sessions, setSessions] = useState<SessionSnapshot | null>(null);
+  const [overlays, setOverlays] = useState<OverlayId[]>([]);
+  const [displayZone, setDisplayZone] = useState(browserTimeZone);
 
   const chartRef = useRef<CandleChartHandle>(null);
   const socketRef = useRef<MarketSocket | null>(null);
@@ -122,8 +131,8 @@ export function MarketDashboard() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([fetchExchanges(), fetchInstruments(exchangeId)])
-      .then(([nextExchanges, nextInstruments]) => {
+    Promise.all([fetchExchanges(), fetchInstruments(exchangeId), fetchInitialPreference()])
+      .then(([nextExchanges, nextInstruments, preference]) => {
         if (cancelled) return;
         const owned = nextInstruments.filter((item) => item.exchange === exchangeId);
         setExchanges(nextExchanges);
@@ -133,7 +142,7 @@ export function MarketDashboard() {
           currentInstrumentId !== null &&
           owned.some((item) => item.market_id === currentInstrumentId)
             ? currentInstrumentId
-            : chooseInitialInstrument(owned)?.market_id ?? null;
+            : chooseInitialInstrument(owned, preference)?.market_id ?? null;
         if (nextInstrumentId !== currentInstrumentId) {
           chartRef.current?.clear();
           setLastCandle(null);
@@ -220,6 +229,29 @@ export function MarketDashboard() {
     };
   }, [exchangeId, instrumentId, instrument?.price_decimals, resolution, reloadToken]);
 
+  useEffect(() => {
+    if (instrumentId === null) return;
+    let cancelled = false;
+    const marketId = instrumentId;
+    const load = () => {
+      fetchSessions(exchangeId, marketId).then((snapshot) => {
+        if (!cancelled) setSessions(snapshot);
+      });
+    };
+    load();
+    const timer = window.setInterval(load, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [exchangeId, instrumentId, reloadToken]);
+
+  useEffect(() => {
+    const current =
+      sessions && sessions.exchange === exchangeId && sessions.market_id === instrumentId ? sessions : null;
+    chartRef.current?.setOverlays?.(overlayLines(current, overlays));
+  }, [sessions, overlays, exchangeId, instrumentId]);
+
   const flowForSelection =
     marketFlow === null || instrumentId === null
       ? null
@@ -243,12 +275,44 @@ export function MarketDashboard() {
   const bookChip = bookChipLabel(selectedBook?.status);
   const tradeChip = tradeChipLabel(flowForSelection?.feed_status);
 
+  const sessionView =
+    sessions && sessions.exchange === exchangeId && sessions.market_id === instrumentId ? sessions : null;
+  const events = buildActivityEvents({
+    flow: flowForSelection,
+    sessions: sessionView,
+    price,
+    priceSource: priceSourceLabel(displayed.source),
+  });
+  const zones = [...new Set([displayZone, "UTC", ...(sessionView?.occurrences.map((item) => item.timezone) ?? [])])];
+
   return (
     <div className="flex h-full min-h-0 flex-col overflow-x-hidden overflow-y-auto bg-[#070808] text-[#d9d6c8]">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
-        <div className="min-w-0">
-          <p className="text-[10px] tracking-[0.16em] text-[#8a8880] uppercase">Lighter</p>
-          <h1 className="text-sm font-medium tracking-tight">Market Intelligence</h1>
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <h1 className="text-sm font-medium tracking-tight">Market Quant</h1>
+          <nav className="flex flex-wrap gap-1" aria-label="Secciones">
+            {(
+              [
+                ["mercado", "Mercado"],
+                ["flujo", "Flujo"],
+                ["sesiones", "Sesiones"],
+                ["eventos", "Eventos"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={view === id}
+                className={`px-1.5 py-0.5 text-[11px] tracking-wide uppercase ${view === id ? "text-[#d9d6c8]" : "text-[#8a8880]"}`}
+                onClick={() => setView(id)}
+              >
+                {label}
+              </button>
+            ))}
+            <button type="button" disabled className="px-1.5 py-0.5 text-[11px] tracking-wide text-[#5c5b56] uppercase">
+              AI Arena
+            </button>
+          </nav>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           <ConnectionStatus status={feed} />
@@ -272,6 +336,7 @@ export function MarketDashboard() {
                 setCatalogError(null);
                 setMarketFlow(null);
                 setOrderBook(null);
+                setSessions(null);
                 setCandleConfirmed(false);
                 setInstrumentId(null);
                 setExchangeId(event.target.value);
@@ -300,6 +365,7 @@ export function MarketDashboard() {
                 setOrderBook(null);
                 setCandleConfirmed(false);
                 setCandlePhase("loading");
+                setSessions(null);
                 setInstrumentId(next.market_id);
               }}
             />
@@ -353,14 +419,35 @@ export function MarketDashboard() {
         </div>
       </section>
 
-      <MarketFlowPanel
-        flow={flowForSelection}
+      <OverviewStrip
+        snapshot={sessionView}
         priceDecimals={instrument?.price_decimals ?? 2}
+        dailyChange={change}
+        displayZone={displayZone}
+        zones={zones}
+        onZone={setDisplayZone}
+      />
+      <SessionBoard
+        snapshot={sessionView}
+        priceDecimals={instrument?.price_decimals ?? 2}
+        sizeDecimals={instrument?.size_decimals ?? 4}
+        displayZone={displayZone}
+        expanded={view === "sesiones"}
       />
 
-      <section className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_18rem]">
-        <div className="relative min-h-[28rem] min-w-0" data-chart-slot="price volume">
+      <section className={`grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_18rem] ${view === "flujo" ? "min-h-[18rem]" : ""}`}>
+        <div className={`relative min-w-0 ${view === "flujo" ? "min-h-[16rem]" : "min-h-[24rem] lg:min-h-[28rem]"}`} data-chart-slot="price volume">
         <CandleChart ref={chartRef} />
+        <div className="absolute top-2 left-2 z-10 max-w-[75%]">
+          <OverlayBar
+            enabled={overlays}
+            onToggle={(id) =>
+              setOverlays((current) =>
+                current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+              )
+            }
+          />
+        </div>
         <p className="pointer-events-none absolute bottom-8 left-14 text-[11px] tracking-wide text-muted-foreground uppercase">
           Volume
         </p>
@@ -411,11 +498,11 @@ export function MarketDashboard() {
           </div>
         </aside>
       </section>
-      <ActivityTimeline
+      <MarketFlowPanel
         flow={flowForSelection}
         priceDecimals={instrument?.price_decimals ?? 2}
-        sizeDecimals={instrument?.size_decimals ?? 8}
       />
+      <ActivityTimeline events={events} open={view === "eventos"} />
       <Attribution />
     </div>
   );

@@ -4,9 +4,11 @@ import {
   ColorType,
   CrosshairMode,
   HistogramSeries,
+  LineStyle,
   createChart,
   type HistogramData,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
   type UTCTimestamp,
 } from "lightweight-charts";
@@ -18,10 +20,19 @@ import {
   type ChartBar,
 } from "@/features/chart/bars";
 
+export type ChartPriceLine = {
+  id: string;
+  price: number;
+  color: string;
+  title: string;
+  dashed?: boolean;
+};
+
 export type CandleChartHandle = {
   clear: () => void;
   setCandles: (bars: ChartBar[], priceDecimals: number) => void;
   upsert: (bar: ChartBar) => void;
+  setOverlays: (lines: ChartPriceLine[]) => void;
 };
 
 type CandleChartProps = {
@@ -38,6 +49,8 @@ export function CandleChart({ ref }: CandleChartProps) {
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const lastTimeRef = useRef<number | null>(null);
   const readyRef = useRef(false);
+  const overlaysRef = useRef<ChartPriceLine[]>([]);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -98,6 +111,7 @@ export function CandleChart({ ref }: CandleChartProps) {
     clear() {
       readyRef.current = false;
       lastTimeRef.current = null;
+      removeOverlays();
       candlesRef.current?.setData([]);
       volumeRef.current?.setData([]);
     },
@@ -118,6 +132,7 @@ export function CandleChart({ ref }: CandleChartProps) {
       lastTimeRef.current = bars.at(-1)?.time ?? null;
       readyRef.current = true;
       chart.timeScale().fitContent();
+      drawOverlays();
     },
     upsert(bar) {
       const candles = candlesRef.current;
@@ -128,7 +143,37 @@ export function CandleChart({ ref }: CandleChartProps) {
       volume.update(toVolume(bar));
       lastTimeRef.current = bar.time;
     },
+    setOverlays(lines) {
+      overlaysRef.current = lines;
+      drawOverlays();
+    },
   }), []);
+
+  function removeOverlays() {
+    const series = candlesRef.current;
+    if (!series) return;
+    for (const line of priceLinesRef.current) series.removePriceLine(line);
+    priceLinesRef.current = [];
+  }
+
+  function drawOverlays() {
+    const series = candlesRef.current;
+    if (!series || !readyRef.current) return;
+    removeOverlays();
+    priceLinesRef.current = overlaysRef.current.flatMap((line) => {
+      if (!Number.isFinite(line.price)) return [];
+      return [
+        series.createPriceLine({
+          price: line.price,
+          color: line.color,
+          lineWidth: 1,
+          lineStyle: line.dashed ? LineStyle.Dashed : LineStyle.Solid,
+          axisLabelVisible: true,
+          title: line.title,
+        }),
+      ];
+    });
+  }
 
   return (
     <div

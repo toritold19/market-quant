@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     lighter_rest_base_url: str = "https://mainnet.zklighter.elliot.ai"
     lighter_ws_url: str = "wss://mainnet.zklighter.elliot.ai/stream"
     instrument_cache_seconds: int = 60
+    initial_instrument_exchange: str = "lighter"
+    initial_instrument_symbol: str = "XAU"
     candle_default_limit: int = 300
     candle_max_limit: int = 500
     web_dist_dir: str = ""
