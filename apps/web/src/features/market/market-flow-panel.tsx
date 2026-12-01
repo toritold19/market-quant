@@ -76,7 +76,11 @@ function VolumeCard({ flow }: { flow: MarketFlow | null }) {
         return (
           <p key={window.window_ms} className="text-xs text-muted-foreground">
             {formatWindow(window.window_ms)} {extra ?? "—"}
-            <StatusText status={window.status} />
+            {window.status !== status ? (
+              <span className="ml-2">
+                <StatusText status={window.status} />
+              </span>
+            ) : null}
           </p>
         );
       })}

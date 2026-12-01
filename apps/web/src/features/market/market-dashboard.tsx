@@ -223,7 +223,7 @@ export function MarketDashboard() {
   const changeValue = change === null ? null : Number(change);
 
   return (
-    <div className="flex h-full min-h-svh flex-col">
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-6">
         <div>
           <p className="text-xs tracking-[0.16em] text-muted-foreground uppercase">Public markets</p>
@@ -324,6 +324,11 @@ export function MarketDashboard() {
         </div>
       </section>
 
+      <MarketFlowPanel
+        flow={flowForSelection}
+        priceDecimals={instrument?.price_decimals ?? 2}
+      />
+
       <section className="relative min-h-[420px] flex-1">
         <CandleChart ref={chartRef} />
         <p className="pointer-events-none absolute bottom-8 left-14 text-[11px] tracking-wide text-muted-foreground uppercase">
@@ -358,10 +363,6 @@ export function MarketDashboard() {
           />
         ) : null}
       </section>
-      <MarketFlowPanel
-        flow={flowForSelection}
-        priceDecimals={instrument?.price_decimals ?? 2}
-      />
       <OrderBookDebug
         book={
           orderBook !== null &&
