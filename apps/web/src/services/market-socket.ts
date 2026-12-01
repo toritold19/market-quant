@@ -1,9 +1,17 @@
-import type { Candle, FeedConnection, FeedStatus, OrderBookState } from "@/types/market";
+import type {
+  Candle,
+  FeedConnection,
+  FeedStatus,
+  MarketFlow,
+  MetricStatus,
+  OrderBookState,
+} from "@/types/market";
 
 type Listener = {
   onStatus: (status: FeedStatus) => void;
   onCandle: (candle: Candle) => void;
   onOrderBook?: (book: OrderBookState) => void;
+  onMarketFlow?: (flow: MarketFlow) => void;
   onResync: () => void;
   onError: (message: string) => void;
 };
@@ -15,6 +23,7 @@ export type MarketSocket = {
 
 const FEED_STATES = new Set(["connecting", "connected", "reconnecting", "disconnected"]);
 const BOOK_STATES = new Set(["syncing", "live", "invalid", "resyncing", "disconnected"]);
+const METRIC_STATES = new Set(["live", "stale", "unavailable", "initializing", "invalid"]);
 
 export function openMarketSocket(listener: Listener): MarketSocket {
   let socket: WebSocket | null = null;
@@ -140,6 +149,11 @@ function handleMessage(
   }
   if (payload.type === "order_book" && isOrderBook(payload.order_book)) {
     listener.onOrderBook?.(payload.order_book);
+    return;
+  }
+  if (payload.type === "market_flow") {
+    if (isMarketFlow(payload.flow)) listener.onMarketFlow?.(payload.flow);
+    else listener.onError("The market service sent a market flow reading that is incomplete");
   }
 }
 
@@ -179,6 +193,36 @@ function isLevelList(value: unknown): value is OrderBookState["bids"] {
 
 function isNullableString(value: unknown): value is string | null {
   return value === null || typeof value === "string";
+}
+
+function isStatus(value: unknown): value is MetricStatus {
+  return typeof value === "string" && METRIC_STATES.has(value);
+}
+
+function isMarketFlow(value: unknown): value is MarketFlow {
+  if (!isRecord(value)) return false;
+  if (typeof value.exchange !== "string" || typeof value.market_id !== "number") return false;
+  if (!isStatus(value.feed_status)) return false;
+  if (!isNullableString(value.last_trade_price)) return false;
+  if (!(value.instrument === null || typeof value.instrument === "string")) return false;
+  return (
+    isMetric(value.volume) &&
+    isWindows(value.volume) &&
+    isMetric(value.large_trades) &&
+    isMetric(value.liquidity) &&
+    isMetric(value.sweeps) &&
+    isMetric(value.absorption) &&
+    isMetric(value.delta) &&
+    isStatus(value.delta.cvd_status)
+  );
+}
+
+function isMetric(value: unknown): value is { status: MetricStatus } & Record<string, unknown> {
+  return isRecord(value) && isStatus(value.status);
+}
+
+function isWindows(value: { status: MetricStatus } & Record<string, unknown>): boolean {
+  return Array.isArray(value.windows);
 }
 
 function isCandle(value: unknown): value is Candle {

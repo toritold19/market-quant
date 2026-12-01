@@ -30,6 +30,11 @@ class OrderBookKey(NamedTuple):
     market_id: int
 
 
+class TradeKey(NamedTuple):
+    exchange: str
+    market_id: int
+
+
 class UpstreamBook[KeyT]:
     def __init__(self) -> None:
         self.sent: set[KeyT] = set()

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Any, Protocol
@@ -14,14 +15,16 @@ from websockets.asyncio.client import connect
 
 from app.core.config import Settings
 from app.core.decimals import loads_decimal
+from app.domain.flow import MarketFlow, MarketFlowState
 from app.domain.models import Candle
 from app.domain.order_book import BookStatus, OrderBookEngine, OrderBookView
-from app.market_data.subscriptions import ChannelKey, OrderBookKey, UpstreamBook
+from app.market_data.subscriptions import ChannelKey, OrderBookKey, TradeKey, UpstreamBook
 from app.providers.lighter.stream import (
     ParsedStreamMessage,
     candle_channel,
     order_book_channel,
     parse_lighter_message,
+    trade_channel,
 )
 
 logger = logging.getLogger(__name__)
@@ -49,6 +52,8 @@ class _Outbox:
         self.dropped = 0
         self.book_text: str | None = None
         self.book_version = 0
+        self.flow_text: str | None = None
+        self.flow_version = 0
         self.wake = asyncio.Event()
 
     def offer(self, text: str) -> None:
@@ -69,6 +74,11 @@ class _Outbox:
         self.book_version += 1
         self.wake.set()
 
+    def offer_flow(self, text: str) -> None:
+        self.flow_text = text
+        self.flow_version += 1
+        self.wake.set()
+
 
 class LiveMarketHub:
     """Keeps a public Lighter stream and forwards candles and the order book.
@@ -87,23 +97,31 @@ class LiveMarketHub:
         *,
         connector: ConnectFn | None = None,
         reconnect_backoff: float = 1.0,
+        clock: Callable[[], int] | None = None,
+        flow_refresh_seconds: float | None = 1.0,
     ) -> None:
         self._settings = settings
         self._ws_url = settings.lighter_ws_url
         self._connect = connector or _default_connect
         self._reconnect_backoff = reconnect_backoff
+        self._clock = clock or _system_ms
+        self._flow_refresh_seconds = flow_refresh_seconds
         self._clients: dict[ClientSocket, ChannelKey | None] = {}
         self._outboxes: dict[ClientSocket, _Outbox] = {}
         self._channels: dict[ChannelKey, set[ClientSocket]] = {}
         self._order_channels: dict[OrderBookKey, set[ClientSocket]] = {}
+        self._trade_channels: dict[TradeKey, set[ClientSocket]] = {}
         self._engines: dict[OrderBookKey, OrderBookEngine] = {}
+        self._flows: dict[TradeKey, MarketFlowState] = {}
         self._book: UpstreamBook[ChannelKey] = UpstreamBook()
         self._order_upstream: UpstreamBook[OrderBookKey] = UpstreamBook()
+        self._trade_upstream: UpstreamBook[TradeKey] = UpstreamBook()
         self._ws: Any = None
         self._generation = 0
         self._state = "disconnected"
         self._last_error: str | None = None
         self._task: asyncio.Task[None] | None = None
+        self._flow_task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
         self._lock = asyncio.Lock()
         self._upstream_lock = asyncio.Lock()
@@ -119,11 +137,15 @@ class LiveMarketHub:
 
     @property
     def subscription_count(self) -> int:
-        return len(self._channels) + len(self._order_channels)
+        return len(self._channels) + len(self._order_channels) + len(self._trade_channels)
 
     @property
     def confirmed_subscription_count(self) -> int:
-        return len(self._book.confirmed) + len(self._order_upstream.confirmed)
+        return (
+            len(self._book.confirmed)
+            + len(self._order_upstream.confirmed)
+            + len(self._trade_upstream.confirmed)
+        )
 
     @property
     def confirmed_channels(self) -> set[ChannelKey]:
@@ -147,9 +169,26 @@ class LiveMarketHub:
             return None
         return engine.view()
 
+    @property
+    def confirmed_trades(self) -> set[TradeKey]:
+        return set(self._trade_upstream.confirmed)
+
+    @property
+    def failed_trades(self) -> set[TradeKey]:
+        return set(self._trade_upstream.failed)
+
+    def market_flow(self, exchange: str, market_id: int) -> MarketFlow | None:
+        flow = self._flows.get(TradeKey(exchange, market_id))
+        if flow is None:
+            return None
+        book = self.order_book_view(exchange, market_id)
+        return flow.view(book, self._now())
+
     async def start(self) -> None:
         if self._task is None:
             self._task = asyncio.create_task(self._run(), name="lighter-stream")
+            if self._flow_refresh_seconds is not None:
+                self._flow_task = asyncio.create_task(self._refresh_flows(), name="flow-refresh")
 
     async def stop(self) -> None:
         self._stop.set()
@@ -161,6 +200,10 @@ class LiveMarketHub:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
+        if self._flow_task is not None:
+            self._flow_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._flow_task
         async with self._lock:
             outboxes = list(self._outboxes.values())
             self._outboxes.clear()
@@ -198,7 +241,9 @@ class LiveMarketHub:
     ) -> None:
         key = ChannelKey(exchange, market_id, resolution)
         book_key = OrderBookKey(exchange, market_id)
+        trade_key = TradeKey(exchange, market_id)
         view: OrderBookView | None = None
+        flow_view: MarketFlow | None = None
         async with self._lock:
             if client not in self._clients:
                 return
@@ -208,6 +253,8 @@ class LiveMarketHub:
             self._book.failed.discard(key)
             self._order_channels.setdefault(book_key, set()).add(client)
             self._order_upstream.failed.discard(book_key)
+            self._trade_channels.setdefault(trade_key, set()).add(client)
+            self._trade_upstream.failed.discard(trade_key)
             engine = self._engines.get(book_key)
             if engine is None:
                 engine = OrderBookEngine(exchange, market_id)
@@ -215,8 +262,17 @@ class LiveMarketHub:
                     engine.disconnect()
                 self._engines[book_key] = engine
             view = engine.view()
+            flow = self._flows.get(trade_key)
+            if flow is None:
+                flow = MarketFlowState(exchange, market_id)
+                if self._ws is None:
+                    flow.trades.disconnect(self._now())
+                self._flows[trade_key] = flow
+            flow_view = flow.view(view, self._now())
         if view is not None:
             self._offer_book([client], view)
+        if flow_view is not None:
+            self._offer_flow([client], flow_view)
         await self._sync_upstream()
 
     async def unsubscribe(self, client: ClientSocket) -> None:
@@ -265,9 +321,16 @@ class LiveMarketHub:
                         self._ws = None
                     self._book.reset_connection()
                     self._order_upstream.reset_connection()
+                    self._trade_upstream.reset_connection()
                     self._generation += 1
                     disconnected = _disconnected_books(self._engines, self._order_channels)
+                    stale_flows = _disconnected_flows(
+                        self._flows,
+                        self._trade_channels,
+                        self._now(),
+                    )
                 self._publish_books(disconnected)
+                self._publish_flows(stale_flows)
             if self._stop.is_set():
                 break
             self._state = "reconnecting"
@@ -304,6 +367,9 @@ class LiveMarketHub:
             return
         if parsed.kind in {"order_book_snapshot", "order_book_update"}:
             await self._handle_order_book(parsed)
+            return
+        if parsed.kind in {"trade_snapshot", "trade_update"}:
+            await self._handle_trade(parsed)
             return
         if parsed.market_id is None or parsed.resolution is None:
             logger.debug("Ignoring Lighter message %s", parsed.detail or parsed.kind)
@@ -407,8 +473,54 @@ class LiveMarketHub:
             return
         if view is not None:
             self._offer_book(targets, view)
+            await self._emit_flow(
+                TradeKey(key.exchange, key.market_id),
+                book_timestamp_ms=parsed.observed_at_ms,
+            )
         if needs_resync:
             await self._recover_order_book(key, reason or "order book invalidated")
+
+    async def _handle_trade(self, parsed: ParsedStreamMessage) -> None:
+        """Ingest a trade batch. An update can confirm the channel.
+
+        The published trade payload is ``update/trade``. ``subscribed/trade``
+        also confirms it. Prints are deduplicated by id, so a snapshot that
+        repeats an earlier update is not counted twice.
+        """
+
+        if parsed.market_id is None:
+            return
+        key = TradeKey("lighter", parsed.market_id)
+        unexpected = False
+        item: tuple[list[ClientSocket], MarketFlow] | None = None
+        async with self._lock:
+            flow = self._flows.get(key)
+            desired = key in self._trade_channels
+            if parsed.kind == "trade_snapshot" and not desired:
+                if key not in self._trade_upstream.sent:
+                    self._trade_upstream.note_subscribe_sent(key)
+                unexpected = True
+            elif not desired or flow is None:
+                return
+            elif (
+                key not in self._trade_upstream.sent
+                and key not in self._trade_upstream.confirmed
+            ):
+                return
+            elif parsed.detail:
+                logger.warning("Ignoring a malformed trade frame for %s: %s", key, parsed.detail)
+                return
+            else:
+                self._trade_upstream.confirm(key)
+                flow.trades.confirm(self._now())
+                flow.trades.accept(parsed.trades)
+                item = self._flow_snapshot(key)
+        if unexpected:
+            logger.info("Lighter acknowledged %s after it was no longer desired", key)
+            await self._sync_upstream()
+            return
+        if item is not None:
+            self._offer_flow(item[0], item[1])
 
     async def _recover_order_book(self, key: OrderBookKey, reason: str) -> None:
         """Drop the live book, then unsubscribe and subscribe for a new snapshot.
@@ -426,6 +538,7 @@ class LiveMarketHub:
             invalid_view = engine.view()
             invalid_targets = list(self._order_channels.get(key, ()))
         self._offer_book(invalid_targets, invalid_view)
+        await self._emit_flow(TradeKey(key.exchange, key.market_id))
 
         async with self._upstream_lock:
             async with self._lock:
@@ -438,6 +551,7 @@ class LiveMarketHub:
                 ws = self._ws
                 generation = self._generation
             self._offer_book(resync_targets, resync_view)
+            await self._emit_flow(TradeKey(key.exchange, key.market_id))
             if ws is None:
                 return
             if not await self._send_upstream(ws, "unsubscribe", key):
@@ -460,10 +574,16 @@ class LiveMarketHub:
     async def _handle_upstream_error(self, parsed: ParsedStreamMessage) -> None:
         message = parsed.detail or "Lighter stream error"
         book_views: list[tuple[list[ClientSocket], OrderBookView]] = []
+        flow_views: list[tuple[list[ClientSocket], MarketFlow]] = []
         async with self._lock:
-            candle_key, book_key = _error_keys(self._book, self._order_upstream, parsed)
+            candle_key, book_key, trade_key = _error_keys(
+                self._book,
+                self._order_upstream,
+                self._trade_upstream,
+                parsed,
+            )
             targets: list[ClientSocket]
-            if candle_key is None and book_key is None:
+            if candle_key is None and book_key is None and trade_key is None:
                 logger.warning("Lighter stream error: %s", message)
                 targets = list(self._clients)
             else:
@@ -486,10 +606,23 @@ class LiveMarketHub:
                     if desired:
                         targets.extend(self._order_channels.get(book_key, ()))
                     logger.warning("Lighter subscription failed for %s: %s", book_key, message)
+                if trade_key is not None:
+                    desired = trade_key in self._trade_channels
+                    self._trade_upstream.fail(trade_key, desired=desired)
+                    flow = self._flows.get(trade_key)
+                    if flow is not None and desired:
+                        flow.trades.invalidate(message)
+                        snapshot = self._flow_snapshot(trade_key)
+                        if snapshot is not None:
+                            flow_views.append(snapshot)
+                    if desired:
+                        targets.extend(self._trade_channels.get(trade_key, ()))
+                    logger.warning("Lighter subscription failed for %s: %s", trade_key, message)
         text = json.dumps({"type": "error", "message": message})
         for client in dict.fromkeys(targets):
             self._offer(client, text)
         self._publish_books(book_views)
+        self._publish_flows(flow_views)
 
     async def _sync_upstream(self) -> None:
         async with self._upstream_lock:
@@ -498,6 +631,7 @@ class LiveMarketHub:
                 generation = self._generation
                 candle_actions = self._book.actions(set(self._channels))
                 book_actions = self._order_upstream.actions(set(self._order_channels))
+                trade_actions = self._trade_upstream.actions(set(self._trade_channels))
             if ws is None:
                 return
             for action, key in candle_actions:
@@ -529,9 +663,34 @@ class LiveMarketHub:
                         self._order_upstream.note_unsubscribe_sent(book_key)
                         if book_key not in self._order_channels:
                             self._engines.pop(book_key, None)
+            trade_syncing: list[tuple[list[ClientSocket], MarketFlow]] = []
+            for action, trade_key in trade_actions:
+                if not await self._send_upstream(ws, action, trade_key):
+                    return
+                async with self._lock:
+                    if self._ws is not ws or self._generation != generation:
+                        return
+                    if action == "subscribe":
+                        self._trade_upstream.note_subscribe_sent(trade_key)
+                        flow = self._flows.get(trade_key)
+                        if flow is not None:
+                            flow.trades.begin_sync()
+                            snapshot = self._flow_snapshot(trade_key)
+                            if snapshot is not None:
+                                trade_syncing.append(snapshot)
+                    else:
+                        self._trade_upstream.note_unsubscribe_sent(trade_key)
+                        if trade_key not in self._trade_channels:
+                            self._flows.pop(trade_key, None)
             self._publish_books(syncing)
+            self._publish_flows(trade_syncing)
 
-    async def _send_upstream(self, ws: Any, action: str, key: ChannelKey | OrderBookKey) -> bool:
+    async def _send_upstream(
+        self,
+        ws: Any,
+        action: str,
+        key: ChannelKey | OrderBookKey | TradeKey,
+    ) -> bool:
         channel = _upstream_channel(key)
         try:
             await ws.send(json.dumps({"type": action, "channel": channel}))
@@ -550,6 +709,10 @@ class LiveMarketHub:
             clients.discard(client)
             if not clients:
                 del self._order_channels[book_key]
+        for trade_key, clients in list(self._trade_channels.items()):
+            clients.discard(client)
+            if not clients:
+                del self._trade_channels[trade_key]
 
     async def _drop_client(self, client: ClientSocket) -> None:
         async with self._lock:
@@ -567,15 +730,23 @@ class LiveMarketHub:
         await self._sync_upstream()
 
     async def _send_loop(self, client: ClientSocket, outbox: _Outbox) -> None:
-        sent_version = 0
+        sent_book = 0
+        sent_flow = 0
         try:
             while True:
-                if outbox.book_version != sent_version and outbox.book_text is not None:
+                if outbox.book_version != sent_book and outbox.book_text is not None:
                     version = outbox.book_version
                     text = outbox.book_text
                     await client.send_text(text)
                     if outbox.book_version == version:
-                        sent_version = version
+                        sent_book = version
+                    continue
+                if outbox.flow_version != sent_flow and outbox.flow_text is not None:
+                    version = outbox.flow_version
+                    text = outbox.flow_text
+                    await client.send_text(text)
+                    if outbox.flow_version == version:
+                        sent_flow = version
                     continue
                 if not outbox.queue.empty():
                     try:
@@ -585,9 +756,9 @@ class LiveMarketHub:
                     await client.send_text(text)
                     continue
                 outbox.wake.clear()
-                if (
-                    outbox.book_version != sent_version and outbox.book_text is not None
-                ) or not outbox.queue.empty():
+                book_pending = outbox.book_version != sent_book and outbox.book_text is not None
+                flow_pending = outbox.flow_version != sent_flow and outbox.flow_text is not None
+                if book_pending or flow_pending or not outbox.queue.empty():
                     continue
                 await outbox.wake.wait()
         except asyncio.CancelledError:
@@ -628,6 +799,60 @@ class LiveMarketHub:
         for targets, view in items:
             self._offer_book(targets, view)
 
+    def _offer_flow(self, targets: list[ClientSocket], flow: MarketFlow) -> None:
+        text = _flow_payload(flow)
+        for client in targets:
+            outbox = self._outboxes.get(client)
+            if outbox is not None:
+                outbox.offer_flow(text)
+
+    def _publish_flows(self, items: list[tuple[list[ClientSocket], MarketFlow]]) -> None:
+        for targets, flow in items:
+            self._offer_flow(targets, flow)
+
+    async def _emit_flow(self, key: TradeKey, *, book_timestamp_ms: int | None = None) -> None:
+        async with self._lock:
+            item = self._flow_snapshot(key, book_timestamp_ms)
+        if item is not None:
+            self._offer_flow(item[0], item[1])
+
+    def _flow_snapshot(
+        self,
+        key: TradeKey,
+        book_timestamp_ms: int | None = None,
+    ) -> tuple[list[ClientSocket], MarketFlow] | None:
+        """Build the current flow. The caller holds ``self._lock``."""
+
+        flow = self._flows.get(key)
+        if flow is None:
+            return None
+        engine = self._engines.get(OrderBookKey(key.exchange, key.market_id))
+        book = engine.view() if engine is not None else None
+        if book is not None:
+            flow.note_book(book, book_timestamp_ms)
+        return list(self._trade_channels.get(key, ())), flow.view(book, self._now())
+
+    async def _refresh_flows(self) -> None:
+        interval = self._flow_refresh_seconds
+        if interval is None:
+            return
+        while not self._stop.is_set():
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=interval)
+                return
+            except TimeoutError:
+                pass
+            async with self._lock:
+                items = [
+                    item
+                    for key in list(self._flows)
+                    if (item := self._flow_snapshot(key)) is not None
+                ]
+            self._publish_flows(items)
+
+    def _now(self) -> int:
+        return self._clock()
+
     def _offer_candle(self, targets: list[ClientSocket], candles: tuple[Candle, ...]) -> None:
         for candle in candles:
             text = _candle_payload(candle)
@@ -654,9 +879,19 @@ def _book_payload(view: OrderBookView) -> str:
     return json.dumps({"type": "order_book", "order_book": view.model_dump(mode="json")})
 
 
-def _upstream_channel(key: ChannelKey | OrderBookKey) -> str:
+def _flow_payload(flow: MarketFlow) -> str:
+    return json.dumps({"type": "market_flow", "flow": flow.model_dump(mode="json")})
+
+
+def _system_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+def _upstream_channel(key: ChannelKey | OrderBookKey | TradeKey) -> str:
     if isinstance(key, OrderBookKey):
         return order_book_channel(key.market_id)
+    if isinstance(key, TradeKey):
+        return trade_channel(key.market_id)
     return candle_channel(key.market_id, key.resolution)
 
 
@@ -671,11 +906,25 @@ def _disconnected_books(
     return published
 
 
+def _disconnected_flows(
+    flows: dict[TradeKey, MarketFlowState],
+    listeners: dict[TradeKey, set[ClientSocket]],
+    now_ms: int,
+) -> list[tuple[list[ClientSocket], MarketFlow]]:
+    published: list[tuple[list[ClientSocket], MarketFlow]] = []
+    for key, flow in flows.items():
+        flow.trades.disconnect(now_ms)
+        book = None
+        published.append((list(listeners.get(key, ())), flow.view(book, now_ms)))
+    return published
+
+
 def _error_keys(
     candles: UpstreamBook[ChannelKey],
     books: UpstreamBook[OrderBookKey],
+    trades: UpstreamBook[TradeKey],
     parsed: ParsedStreamMessage,
-) -> tuple[ChannelKey | None, OrderBookKey | None]:
+) -> tuple[ChannelKey | None, OrderBookKey | None, TradeKey | None]:
     """Attribute an exchange error without guessing between channels.
 
     A channel named on the error selects that subscription. An error with no
@@ -684,12 +933,14 @@ def _error_keys(
     """
 
     if parsed.stream == "order_book" and parsed.market_id is not None:
-        return None, OrderBookKey("lighter", parsed.market_id)
+        return None, OrderBookKey("lighter", parsed.market_id), None
+    if parsed.stream == "trade" and parsed.market_id is not None:
+        return None, None, TradeKey("lighter", parsed.market_id)
     if parsed.market_id is not None and parsed.resolution is not None:
-        return ChannelKey("lighter", parsed.market_id, parsed.resolution), None
-    if len(candles.sent) + len(books.sent) != 1:
-        return None, None
-    return candles.sole_unacked(), books.sole_unacked()
+        return ChannelKey("lighter", parsed.market_id, parsed.resolution), None, None
+    if len(candles.sent) + len(books.sent) + len(trades.sent) != 1:
+        return None, None, None
+    return candles.sole_unacked(), books.sole_unacked(), trades.sole_unacked()
 
 
 def with_readonly(url: str) -> str:

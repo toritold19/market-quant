@@ -46,7 +46,27 @@ Fan-out used to await each browser send before moving to the next client. A stal
 
 ## Last trade and candle close stay separate
 
-The headline can show a last-trade price, the latest candle close, or the discovery snapshot. They are different fields. The trade channel is not subscribed, so the live last-trade field is empty and the candle close is what moves. The snapshot from `orderBookDetails` is only the value shown before the first candle.
+The headline can show a last-trade price, the latest candle close, or the discovery snapshot. They are different fields. `last_trade_price` is the price of the executed print with the greatest timestamp on `trade/{market_id}`. Candle `close` is never copied into it. A stale feed can still show the last retained print, and the label says stale. An invalid feed hides it. The snapshot from `orderBookDetails` is only the value shown before either live value exists.
+
+## Executed volume, USD amount, and book size stay separate
+
+Volume on the flow panel is the sum of trade `size`, which is base quantity. `usd_amount` is shown as a USD total only when every print in the window included one. Price times size is not used to fill a missing `usd_amount`. Resting book size is not added to either number. Candle histogram volume stays the candle `v` field.
+
+## Aggressor side is `is_maker_ask` or unknown
+
+The WebSocket reference names `is_maker_ask` and does not define it in prose. A boolean `true` is treated as maker on the ask, so the aggressor is the buyer. `false` is treated as maker on the bid, so the aggressor is the seller. Anything else is unknown. Side is not inferred from candle color or from whether price went up.
+
+## Liquidity uses a live book only
+
+Depth, ratio, and imbalance are computed only while the order book status is `live`. Imbalance is `(bid_volume - ask_volume) / (bid_volume + ask_volume)` inside a configured fraction of mid. Best bid and ask are reported separately from that cumulative depth. A syncing, invalid, or disconnected book does not contribute levels. The book engine clears levels on disconnect, so this reading does not have a stale-with-old-numbers state.
+
+## Sweeps and absorption are labeled by their evidence
+
+A confirmed sweep is two or more prints that share a taker order id, a known side, and more than one price, inside the configured window. A heuristic sweep is the same shape without that shared id. A single price, or a book move with one print, is not a sweep. Absorption is a candidate when known-side quantity is mostly one way and the price range stays inside the configured limit. It is confirmed only when timestamped live book samples show the opposing resting size decrease. If the book was observed and did not decrease, there is no candidate. If the book was not observed, the candidate stays potential. Neither reading is a buy or sell signal.
+
+## Delta skips unknown sides
+
+Window delta is aggressive buy base quantity minus aggressive sell base quantity. Cumulative volume delta is the sum of those signed quantities since the instrument was selected. Prints with an unknown side are skipped. The payload includes the share of prints in the window that had a known side. If the window has prints and none have a side, delta is unavailable.
 
 ## Quote volume is grouped by quote asset
 

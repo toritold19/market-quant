@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.core.decimals import DecimalJson, parse_decimal
 from app.domain.models import Candle, Instrument
 from app.domain.order_book import BookLevel, IncomingOrderBook
+from app.domain.trades import AggressorSide, Trade
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +218,151 @@ def _as_int(value: object) -> int | None:
             return int(value)
         except ValueError:
             return None
+    return None
+
+
+_MS_MIN = 1_000_000_000_000
+
+
+def trades_from_wire(
+    payload: dict[str, Any],
+    *,
+    exchange: str,
+    market_id: int,
+) -> tuple[tuple[Trade, ...], str | None]:
+    """Map one Lighter trade frame onto executed prints.
+
+    ``trades`` is required. ``liquidation_trades`` is included when it is a list.
+    A trade id that appears in both arrays is kept once. Prints that lack an id,
+    a millisecond timestamp, a price, or a positive size are dropped.
+    """
+
+    raw = payload.get("trades")
+    if not isinstance(raw, list):
+        return (), "trade message is missing trades"
+    liquidations = payload.get("liquidation_trades", [])
+    if liquidations is None:
+        liquidations = []
+    if not isinstance(liquidations, list):
+        return (), "liquidation trades are not a list"
+    trades: list[Trade] = []
+    seen: set[str] = set()
+    for item in [*raw, *liquidations]:
+        trade = trade_from_wire(item, exchange=exchange, market_id=market_id)
+        if trade is None or trade.trade_id in seen:
+            continue
+        seen.add(trade.trade_id)
+        trades.append(trade)
+    return tuple(trades), None
+
+
+def trade_from_wire(item: object, *, exchange: str, market_id: int) -> Trade | None:
+    """Map one Lighter trade object. Returns none when a required field is absent."""
+
+    if not isinstance(item, dict):
+        return None
+    raw_market = item.get("market_id")
+    if raw_market is not None:
+        parsed_market = _as_int(raw_market)
+        if parsed_market is None or parsed_market != market_id:
+            return None
+    trade_id = _trade_identity(item)
+    timestamp_ms = _as_millis(item.get("timestamp"))
+    if trade_id is None or timestamp_ms is None:
+        return None
+    try:
+        price = parse_decimal(item.get("price"))
+        quantity = parse_decimal(item.get("size"))
+    except ValueError:
+        return None
+    if not price.is_finite() or not quantity.is_finite() or price <= 0 or quantity <= 0:
+        return None
+    side, taker_order_id = _aggressor(item)
+    instrument = item.get("market_symbol")
+    trade_type = item.get("type")
+    return Trade(
+        exchange=exchange,
+        market_id=market_id,
+        instrument=instrument if isinstance(instrument, str) and instrument else None,
+        trade_id=trade_id,
+        timestamp_ms=timestamp_ms,
+        price=price,
+        quantity=quantity,
+        aggressor_side=side,
+        notional_usd=_usd_amount(item.get("usd_amount")),
+        taker_order_id=taker_order_id,
+        trade_type=trade_type if isinstance(trade_type, str) and trade_type else None,
+    )
+
+
+def _trade_identity(item: dict[str, Any]) -> str | None:
+    text = item.get("trade_id_str")
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+    return _as_id(item.get("trade_id"))
+
+
+def _aggressor(item: dict[str, Any]) -> tuple[AggressorSide, str | None]:
+    """Side comes only from ``is_maker_ask``.
+
+    The WebSocket reference names that boolean and does not add a prose
+    definition. When it is true the maker is the ask, so the other side is
+    the buyer. When it is false the maker is the bid, so the other side is
+    the seller. Any other value leaves the side unknown. The taker order id
+    is the bid id or the ask id on that same rule, and only when the field
+    is present.
+    """
+
+    flag = item.get("is_maker_ask")
+    if flag is True:
+        return AggressorSide.BUY, _order_identity(item, "bid_id")
+    if flag is False:
+        return AggressorSide.SELL, _order_identity(item, "ask_id")
+    return AggressorSide.UNKNOWN, None
+
+
+def _order_identity(item: dict[str, Any], key: str) -> str | None:
+    text = item.get(f"{key}_str")
+    if isinstance(text, str) and text.strip():
+        return text.strip()
+    return _as_id(item.get(key))
+
+
+def _usd_amount(value: object) -> Decimal | None:
+    """Lighter's ``usd_amount`` only. Price times size is not used as a substitute."""
+
+    if value is None or value == "":
+        return None
+    try:
+        parsed = parse_decimal(value)
+    except ValueError:
+        return None
+    if not parsed.is_finite() or parsed < 0:
+        return None
+    return parsed
+
+
+def _as_millis(value: object) -> int | None:
+    """Unix milliseconds, as the trade schema labels ``timestamp``.
+
+    A seconds-sized integer is rejected instead of being scaled.
+    """
+
+    parsed = _as_int(value)
+    if parsed is None or parsed < _MS_MIN:
+        return None
+    return parsed
+
+
+def _as_id(value: object) -> str | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    if isinstance(value, Decimal) and value == value.to_integral_value() and value >= 0:
+        return format(value, "f")
     return None
 
 

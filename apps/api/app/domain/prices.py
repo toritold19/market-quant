@@ -1,10 +1,8 @@
 """Displayed price versus candle close.
 
-``last_trade_price`` is a trade price. This service does not subscribe to the
-trade channel, so a live trade price is only present when a caller has one
-from a trade-price source. Candle close is the fallback. The discovery
-snapshot is used only when neither live value is known, and it is never
-copied from a candle close.
+``last_trade_price`` is a trade price. Candle close is the fallback and is
+never copied into a last-trade price. The discovery snapshot is used only
+when neither live value is known.
 """
 
 from decimal import Decimal

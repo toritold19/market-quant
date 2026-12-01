@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 
 from app.core.config import Settings
 from app.market_data.hub import CLIENT_QUEUE_LIMIT, LiveMarketHub
-from app.market_data.subscriptions import ChannelKey, OrderBookKey
+from app.market_data.subscriptions import ChannelKey, OrderBookKey, TradeKey
 
 Predicate = Callable[[list[str]], bool]
 
@@ -125,7 +125,12 @@ class FakeClient:
 
 @asynccontextmanager
 async def open_hub(connect: ScriptedConnect) -> AsyncIterator[LiveMarketHub]:
-    hub = LiveMarketHub(Settings(), connector=connect, reconnect_backoff=0)
+    hub = LiveMarketHub(
+        Settings(),
+        connector=connect,
+        reconnect_backoff=0,
+        flow_refresh_seconds=None,
+    )
     await hub.start()
     try:
         yield hub
@@ -235,6 +240,36 @@ def _book_update(
                 "begin_nonce": begin_nonce,
             },
             "type": "update/order_book",
+        }
+    )
+
+
+def _trade_frames(
+    sent: list[str],
+    action: str,
+    market_id: int | None = None,
+) -> list[dict[str, object]]:
+    frames: list[dict[str, object]] = []
+    for raw in sent:
+        payload = json.loads(raw)
+        if not isinstance(payload, dict) or payload.get("type") != action:
+            continue
+        channel = payload.get("channel")
+        if not isinstance(channel, str) or not channel.startswith("trade/"):
+            continue
+        if market_id is not None and channel != f"trade/{market_id}":
+            continue
+        frames.append(payload)
+    return frames
+
+
+def _trade_ack(market_id: int) -> str:
+    return json.dumps(
+        {
+            "channel": f"trade:{market_id}",
+            "liquidation_trades": [],
+            "trades": [],
+            "type": "subscribed/trade",
         }
     )
 
@@ -382,6 +417,7 @@ async def test_unscoped_error_is_not_guessed_across_candle_and_order_book() -> N
         assert hub.confirmed_channels == set()
         assert hub.failed_channels == set()
         assert hub.failed_order_books == set()
+        assert hub.failed_trades == set()
 
 
 async def test_unscoped_error_fails_the_only_unacked_subscribe() -> None:
@@ -393,11 +429,16 @@ async def test_unscoped_error_fails_the_only_unacked_subscribe() -> None:
         await hub.subscribe(client, "lighter", 7, "1m")
         socket.push(_book_snapshot(7, 10, bids=[{"price": "1", "size": "1"}], asks=[]))
         await client.wait_messages(lambda messages: _has_book_status(messages, "live"))
+        await socket.wait_sent(lambda sent: bool(_trade_frames(sent, "subscribe", 7)))
+        socket.push(_trade_ack(7))
+        await socket.wait_idle()
+        assert hub.confirmed_trades == {TradeKey("lighter", 7)}
         socket.push(json.dumps({"error": {"code": 400, "message": "rejected"}}))
         await socket.wait_idle()
         assert hub.confirmed_channels == set()
         assert ChannelKey("lighter", 7, "1m") in hub.failed_channels
         assert hub.confirmed_order_books == {OrderBookKey("lighter", 7)}
+        assert hub.confirmed_trades == {TradeKey("lighter", 7)}
 
 
 async def test_reconnect_resubscribes_without_keeping_the_old_ack() -> None:
@@ -668,6 +709,168 @@ async def test_a_slow_client_keeps_only_the_latest_order_book() -> None:
 
 def _update_book_before_ack() -> str:
     return _book_update(0, nonce=11, begin_nonce=10)
+
+
+def _flows(messages: list[str]) -> list[dict[str, object]]:
+    flows: list[dict[str, object]] = []
+    for message in messages:
+        payload = json.loads(message)
+        if isinstance(payload, dict) and payload.get("type") == "market_flow":
+            flow = payload.get("flow")
+            if isinstance(flow, dict):
+                flows.append(flow)
+    return flows
+
+
+def _trade_print(market_id: int, trade_id: str, price: str, size: str = "0.1336") -> str:
+    return json.dumps(
+        {
+            "channel": f"trade:{market_id}",
+            "liquidation_trades": [],
+            "trades": [
+                {
+                    "trade_id_str": trade_id,
+                    "type": "trade",
+                    "market_id": market_id,
+                    "market_symbol": "ETH",
+                    "size": size,
+                    "price": price,
+                    "usd_amount": "291.492488",
+                    "ask_id_str": "ask-1",
+                    "bid_id_str": "bid-1",
+                    "is_maker_ask": False,
+                    "timestamp": 1773854156654,
+                }
+            ],
+            "type": "update/trade",
+        }
+    )
+
+
+@asynccontextmanager
+async def open_flow_hub(connect: ScriptedConnect) -> AsyncIterator[LiveMarketHub]:
+    hub = LiveMarketHub(
+        Settings(),
+        connector=connect,
+        reconnect_backoff=0,
+        flow_refresh_seconds=None,
+        clock=lambda: 1_773_854_157_000,
+    )
+    await hub.start()
+    try:
+        yield hub
+    finally:
+        connect.hold.set()
+        await hub.stop()
+
+
+async def test_trade_prints_set_last_trade_price_and_do_not_replace_candle_close() -> None:
+    connect = ScriptedConnect()
+    async with open_flow_hub(connect) as hub:
+        socket = await _connected_socket(connect)
+        client = FakeClient()
+        await hub.attach(client)
+        await hub.subscribe(client, "lighter", 0, "1m")
+        await socket.wait_sent(lambda sent: bool(_trade_frames(sent, "subscribe", 0)))
+        socket.push(_ack(0, close="10"))
+        socket.push(_trade_print(0, "16164557907", "2181.83"))
+        await client.wait_messages(
+            lambda messages: bool(_flows(messages))
+            and _flows(messages)[-1].get("last_trade_price") == "2181.83"
+        )
+        flow = _flows(client.messages)[-1]
+        assert flow["feed_status"] == "live"
+        volume = flow["volume"]
+        assert isinstance(volume, dict)
+        windows = volume["windows"]
+        assert isinstance(windows, list)
+        assert windows[0]["base_quantity"] == "0.1336"
+        assert windows[0]["usd_amount"] == "291.492488"
+        candles = [
+            json.loads(message)["candle"]["close"]
+            for message in client.messages
+            if _message_type(message) == "candle"
+        ]
+        assert "10" in candles
+        assert flow["last_trade_price"] != "10"
+        socket.push(_trade_print(0, "16164557907", "2181.83"))
+        await socket.wait_idle()
+        again = _flows(client.messages)[-1]
+        again_volume = again["volume"]
+        assert isinstance(again_volume, dict)
+        again_windows = again_volume["windows"]
+        assert isinstance(again_windows, list)
+        assert again_windows[0]["base_quantity"] == "0.1336"
+        assert again_windows[0]["trade_count"] == 1
+
+
+async def test_trade_disconnect_is_stale_and_a_new_instrument_starts_clean() -> None:
+    connect = ScriptedConnect()
+    async with open_flow_hub(connect) as hub:
+        socket = await _connected_socket(connect)
+        client = FakeClient()
+        await hub.attach(client)
+        await hub.subscribe(client, "lighter", 0, "1m")
+        await socket.wait_sent(lambda sent: bool(_trade_frames(sent, "subscribe", 0)))
+        socket.push(_trade_print(0, "1", "20", "1"))
+        await client.wait_messages(
+            lambda messages: bool(_flows(messages))
+            and _flows(messages)[-1].get("last_trade_price") == "20"
+        )
+        socket.disconnect()
+        await client.wait_messages(
+            lambda messages: bool(_flows(messages))
+            and _flows(messages)[-1].get("feed_status") == "stale"
+        )
+        stale = _flows(client.messages)[-1]
+        assert stale["last_trade_price"] == "20"
+        assert stale["market_id"] == 0
+        nxt = await asyncio.wait_for(connect.sockets.get(), 1)
+        await hub.subscribe(client, "lighter", 2, "1m")
+        await client.wait_messages(
+            lambda messages: bool(_flows(messages)) and _flows(messages)[-1].get("market_id") == 2
+        )
+        switched = _flows(client.messages)[-1]
+        assert switched["last_trade_price"] is None
+        assert switched["feed_status"] != "live"
+        await nxt.wait_sent(lambda sent: bool(_trade_frames(sent, "subscribe", 2)))
+        nxt.push(_trade_print(2, "9", "8", "1"))
+        await client.wait_messages(
+            lambda messages: _flows(messages)[-1].get("last_trade_price") == "8"
+        )
+        assert _flows(client.messages)[-1]["market_id"] == 2
+
+
+async def test_a_trade_channel_error_marks_flow_invalid() -> None:
+    connect = ScriptedConnect()
+    async with open_flow_hub(connect) as hub:
+        socket = await _connected_socket(connect)
+        client = FakeClient()
+        await hub.attach(client)
+        await hub.subscribe(client, "lighter", 3, "1m")
+        await socket.wait_sent(lambda sent: bool(_trade_frames(sent, "subscribe", 3)))
+        socket.push(_trade_print(3, "1", "5", "2"))
+        await client.wait_messages(
+            lambda messages: bool(_flows(messages))
+            and _flows(messages)[-1].get("feed_status") == "live"
+        )
+        socket.push(
+            json.dumps(
+                {"error": {"code": 400, "message": "trade rejected"}, "channel": "trade/3"}
+            )
+        )
+        await client.wait_messages(
+            lambda messages: bool(_flows(messages))
+            and _flows(messages)[-1].get("feed_status") == "invalid"
+        )
+        flow = _flows(client.messages)[-1]
+        volume = flow["volume"]
+        assert isinstance(volume, dict)
+        assert volume["status"] == "invalid"
+        windows = volume["windows"]
+        assert isinstance(windows, list)
+        assert windows[0]["base_quantity"] is None
+        assert flow["last_trade_price"] is None
 
 
 def _message_type(message: str) -> object:

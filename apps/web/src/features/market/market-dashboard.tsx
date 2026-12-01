@@ -12,12 +12,21 @@ import {
   chooseInitialInstrument,
 } from "@/features/market/format";
 import { InstrumentSelect } from "@/features/market/instrument-select";
+import { acceptMarketFlow } from "@/features/market/flow-view";
+import { MarketFlowPanel } from "@/features/market/market-flow-panel";
 import { OrderBookDebug } from "@/features/market/order-book-debug";
 import { createMarketSession } from "@/features/market/market-session";
 import { priceSourceLabel, selectDisplayedPrice } from "@/features/market/price";
 import { fetchCandles, fetchExchanges, fetchInstruments } from "@/services/market";
 import { openMarketSocket, type MarketSocket } from "@/services/market-socket";
-import type { Candle, ExchangeInfo, FeedStatus, Instrument, OrderBookState } from "@/types/market";
+import type {
+  Candle,
+  ExchangeInfo,
+  FeedStatus,
+  Instrument,
+  MarketFlow,
+  OrderBookState,
+} from "@/types/market";
 
 export function MarketDashboard() {
   const [exchanges, setExchanges] = useState<ExchangeInfo[]>([]);
@@ -34,6 +43,7 @@ export function MarketDashboard() {
   const [reloadToken, setReloadToken] = useState(0);
   const [feed, setFeed] = useState<FeedStatus>({ connection: "connecting", detail: null });
   const [orderBook, setOrderBook] = useState<OrderBookState | null>(null);
+  const [marketFlow, setMarketFlow] = useState<MarketFlow | null>(null);
 
   const chartRef = useRef<CandleChartHandle>(null);
   const socketRef = useRef<MarketSocket | null>(null);
@@ -41,6 +51,7 @@ export function MarketDashboard() {
   // disposed after StrictMode replays that effect's cleanup, and history is dropped.
   const sessionRef = useRef<ReturnType<typeof createMarketSession> | null>(null);
   const instrumentIdRef = useRef<number | null>(instrumentId);
+  const exchangeRef = useRef(exchangeId);
   const resolutionRef = useRef(resolution);
   const reloadRef = useRef<() => void>(() => {});
 
@@ -62,8 +73,16 @@ export function MarketDashboard() {
         setLastCandle(candle);
       },
       onOrderBook: (next) => {
-        if (next.market_id !== instrumentIdRef.current) return;
+        if (next.exchange !== exchangeRef.current || next.market_id !== instrumentIdRef.current) return;
         setOrderBook(next);
+      },
+      onMarketFlow: (next) => {
+        const accepted = acceptMarketFlow(next, {
+          exchange: exchangeRef.current,
+          marketId: instrumentIdRef.current ?? -1,
+        });
+        if (!accepted || instrumentIdRef.current === null) return;
+        setMarketFlow(accepted);
       },
       onResync: () => reloadRef.current(),
       onError: (message) => setFeed((current) => ({ ...current, detail: message })),
@@ -82,6 +101,7 @@ export function MarketDashboard() {
   }, []);
 
   useEffect(() => {
+    exchangeRef.current = exchangeId;
     instrumentIdRef.current = instrumentId;
     resolutionRef.current = resolution;
   });
@@ -186,10 +206,15 @@ export function MarketDashboard() {
     };
   }, [exchangeId, instrumentId, instrument?.price_decimals, resolution, reloadToken]);
 
-  // Live last-trade price stays unset: this console does not subscribe to trades.
-  // Candle close is the fallback. The discovery snapshot is used only before a candle.
+  const flowForSelection =
+    marketFlow === null || instrumentId === null
+      ? null
+      : acceptMarketFlow(marketFlow, { exchange: exchangeId, marketId: instrumentId });
+  const tradeIsCurrent = flowForSelection?.feed_status === "live";
+  const tradeIsStale = flowForSelection?.feed_status === "stale";
   const displayed = selectDisplayedPrice({
-    lastTradePrice: null,
+    lastTradePrice:
+      flowForSelection && (tradeIsCurrent || tradeIsStale) ? flowForSelection.last_trade_price : null,
     candleClose: lastCandle?.close ?? null,
     snapshotLastTradePrice: instrument?.last_trade_price ?? null,
   });
@@ -219,6 +244,8 @@ export function MarketDashboard() {
               onChange={(event) => {
                 setCatalogPhase("loading");
                 setCatalogError(null);
+                setMarketFlow(null);
+                setOrderBook(null);
                 setInstrumentId(null);
                 setExchangeId(event.target.value);
               }}
@@ -242,6 +269,8 @@ export function MarketDashboard() {
               onSelect={(next) => {
                 chartRef.current?.clear();
                 setLastCandle(null);
+                setMarketFlow(null);
+                setOrderBook(null);
                 setCandlePhase("loading");
                 setInstrumentId(next.market_id);
               }}
@@ -272,7 +301,10 @@ export function MarketDashboard() {
         </div>
 
         <div className="min-w-44">
-          <p className="text-xs text-muted-foreground uppercase">{priceSourceLabel(displayed.source)}</p>
+          <p className="text-xs text-muted-foreground uppercase">
+            {priceSourceLabel(displayed.source)}
+            {tradeIsStale && displayed.source === "last_trade" ? " · stale" : ""}
+          </p>
           <p className="font-mono text-3xl leading-none tabular-nums">
             {price && instrument ? formatPrice(price, instrument.price_decimals) : "—"}
           </p>
@@ -326,6 +358,10 @@ export function MarketDashboard() {
           />
         ) : null}
       </section>
+      <MarketFlowPanel
+        flow={flowForSelection}
+        priceDecimals={instrument?.price_decimals ?? 2}
+      />
       <OrderBookDebug
         book={
           orderBook !== null &&
